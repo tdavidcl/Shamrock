@@ -38,6 +38,7 @@
 #include "shamtree/RadixTree.hpp"
 #include "shamtree/TreeTraversalCache.hpp"
 #include <memory>
+#include <vector>
 
 namespace shammodels::sph {
 
@@ -61,6 +62,12 @@ namespace shammodels::sph {
 
         shamrock::solvergraph::SolverGraph solver_graph;
         std::shared_ptr<shamrock::solvergraph::OperationSequence> solver_sequence;
+
+        /// Nodes evaluated at the beginning of every timestep, in insertion order (e.g. the
+        /// setters of the constant edges registered on demand by Solver::get_constant_G_edge)
+        std::vector<std::shared_ptr<shamrock::solvergraph::INode>> step_begin_nodes;
+        /// Sequence over step_begin_nodes (null while it is empty), rebuilt on each addition
+        std::shared_ptr<shamrock::solvergraph::OperationSequence> step_begin_sequence;
 
         std::shared_ptr<shamrock::solvergraph::Indexes<u32>> part_counts;
         std::shared_ptr<shamrock::solvergraph::Indexes<u32>> part_counts_with_ghost;

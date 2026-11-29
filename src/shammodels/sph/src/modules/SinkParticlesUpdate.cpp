@@ -217,7 +217,8 @@ namespace {
 #undef NODE_EDGES
 
 template<class Tvec, template<class> class SPHKernel>
-void shammodels::sph::modules::SinkParticlesUpdate<Tvec, SPHKernel>::compute_sph_forces() {
+void shammodels::sph::modules::SinkParticlesUpdate<Tvec, SPHKernel>::compute_sph_forces(
+    const ConstantEdgeGetter &get_constant_G_edge) {
 
     StackEntry stack_loc{};
 
@@ -252,9 +253,8 @@ void shammodels::sph::modules::SinkParticlesUpdate<Tvec, SPHKernel>::compute_sph
     xyz_refs->set_refs(xyz_field_refs);
     axyz_ext_refs->set_refs(axyz_ext_field_refs);
 
-    auto constant_G  = IDataEdge<Tscal>::make_shared("constant_G", "G");
+    auto constant_G  = get_constant_G_edge();
     auto gpart_mass  = IDataEdge<Tscal>::make_shared("gpart_mass", "m_{\\rm part}");
-    constant_G->data = solver_config.get_constant_G();
     gpart_mass->data = solver_config.gpart_mass;
 
     // sink edges

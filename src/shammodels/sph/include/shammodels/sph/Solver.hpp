@@ -28,7 +28,9 @@
 #include "shamrock/scheduler/InterfacesUtility.hpp"
 #include "shamrock/scheduler/SerialPatchTree.hpp"
 #include "shamrock/scheduler/ShamrockCtx.hpp"
+#include "shamsolvergraph/edge/IDataEdge.hpp"
 #include "shamsolvergraph/edge/IDataEdgeSerializable.hpp"
+#include "shamsolvergraph/node/INode.hpp"
 #include "shamsys/legacy/log.hpp"
 #include "shamtree/TreeTraversalCache.hpp"
 #include <functional>
@@ -341,6 +343,28 @@ namespace shammodels::sph {
 
         /// @brief Initializes the solver graph for computation pipeline
         void init_solver_graph();
+
+        /**
+         * @brief Add a node to the step begin sequence (no-op if it is already in it)
+         *
+         * The step begin sequence is evaluated at the beginning of every timestep, before the
+         * main solver sequence.
+         */
+        void add_to_step_begin_sequence(std::shared_ptr<shamrock::solvergraph::INode> node);
+
+        /**
+         * @brief Get the solver graph edge holding the gravitational constant G
+         *
+         * On the first call this registers the edge "constant_G" and its setter node
+         * "set_constant_G" in storage.solver_graph, and evaluates the setter once so that the
+         * edge is valid even when requested in the middle of a step. The setter is added to the
+         * step begin sequence (if not already in it), so the edge is refreshed at the beginning
+         * of every following step.
+         *
+         * Request the edge only when G is actually used, so that the setter (and the unit system
+         * warning it may print) does not run for simulations that never use G.
+         */
+        std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> get_constant_G_edge();
 
         /// @brief Writes VTK dump file for visualization
         void vtk_do_dump(std::string filename, bool add_patch_world_id);

@@ -22,6 +22,9 @@
 #include "shammodels/sph/SolverConfig.hpp"
 #include "shammodels/sph/modules/SolverStorage.hpp"
 #include "shamrock/scheduler/ShamrockCtx.hpp"
+#include "shamsolvergraph/edge/IDataEdge.hpp"
+#include <functional>
+#include <memory>
 
 namespace shammodels::sph::modules {
 
@@ -39,21 +42,28 @@ namespace shammodels::sph::modules {
         Config &solver_config;
         Storage &storage;
 
+        /// Getter of a solver graph constant edge requested on demand (e.g.
+        /// Solver::get_constant_G_edge), only called by the forces that use it
+        using ConstantEdgeGetter
+            = std::function<std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>>()>;
+
         ExternalForces(ShamrockCtx &context, Config &solver_config, Storage &storage)
             : context(context), solver_config(solver_config), storage(storage) {}
 
         /**
          * @brief is ran once per timestep, it computes the forces that are independant of velocity
          *
+         * @param get_constant_G_edge getter of the edge holding G (see Solver::get_constant_G_edge)
          */
-        void compute_ext_forces_indep_v();
+        void compute_ext_forces_indep_v(const ConstantEdgeGetter &get_constant_G_edge);
 
         /**
          * @brief add external forces to the particle acceleration, note that forces dependant on
          * velocity shlould be added here
          *
+         * @param get_constant_G_edge getter of the edge holding G (see Solver::get_constant_G_edge)
          */
-        void add_ext_forces();
+        void add_ext_forces(const ConstantEdgeGetter &get_constant_G_edge);
 
         private:
         using SolverConfigExtForce     = typename Config::ExtForceConfig;

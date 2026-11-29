@@ -21,6 +21,9 @@
 #include "shammodels/sph/SolverConfig.hpp"
 #include "shammodels/sph/modules/SolverStorage.hpp"
 #include "shamrock/scheduler/ShamrockCtx.hpp"
+#include "shamsolvergraph/edge/IDataEdge.hpp"
+#include <functional>
+#include <memory>
 
 namespace shammodels::sph::modules {
 
@@ -41,7 +44,18 @@ namespace shammodels::sph::modules {
         SinkParticlesUpdate(ShamrockCtx &context, Config &solver_config, Storage &storage)
             : context(context), solver_config(solver_config), storage(storage) {}
 
-        void compute_sph_forces();
+        /// Getter of a solver graph constant edge requested on demand (e.g.
+        /// Solver::get_constant_G_edge), only called if it is actually needed
+        using ConstantEdgeGetter
+            = std::function<std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>>()>;
+
+        /**
+         * @brief Add the gravitational forces between the sinks and the SPH particles
+         *
+         * @param get_constant_G_edge getter of the edge holding G (see
+         * Solver::get_constant_G_edge), only called if there are sinks
+         */
+        void compute_sph_forces(const ConstantEdgeGetter &get_constant_G_edge);
 
         private:
         inline PatchScheduler &scheduler() { return shambase::get_check_ref(context.sched); }

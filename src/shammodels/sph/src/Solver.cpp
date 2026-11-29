@@ -134,8 +134,11 @@
 #include "shamsys/system_metrics.hpp"
 #include "shamtree/KarrasRadixTreeField.hpp"
 #include "shamtree/TreeTraversalCache.hpp"
+#include <algorithm>
+#include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace shambase {
@@ -265,9 +268,105 @@ namespace shammodels::sph {
 
             return sg_inode;
         }
+
+        /**
+         * @brief Node built on its first evaluation, then cached and evaluated as is
+         *
+         * Allows wiring into the graph at init a node that needs an edge requested on demand
+         * (e.g. Solver::get_constant_G_edge), while only requesting that edge once the node
+         * actually runs.
+         */
+        class LazyNode : public shamrock::solvergraph::INode {
+            using INode = shamrock::solvergraph::INode;
+
+            std::string name;
+            std::function<std::shared_ptr<INode>()> builder;
+            std::shared_ptr<INode> node;
+
+            public:
+            LazyNode(std::string name, std::function<std::shared_ptr<INode>()> builder)
+                : name(std::move(name)), builder(std::move(builder)) {
+                // owns no ro/rw edges, so record the self state_update manually (see
+                // OperationSequence)
+                notify_self_state_update();
+            }
+
+            void _impl_evaluate_internal() override {
+                if (!node) {
+                    node = builder();
+                }
+                shambase::get_check_ref(node).evaluate();
+            }
+
+            std::string _impl_get_label() const override { return name; }
+
+            std::string _impl_get_dot_graph_partial() const override {
+                return (node) ? node->get_dot_graph_partial()
+                              : INode::_impl_get_dot_graph_partial();
+            }
+
+            std::string _impl_get_dot_graph_node_start() const override {
+                return (node) ? node->get_dot_graph_node_start()
+                              : INode::_impl_get_dot_graph_node_start();
+            }
+
+            std::string _impl_get_dot_graph_node_end() const override {
+                return (node) ? node->get_dot_graph_node_end()
+                              : INode::_impl_get_dot_graph_node_end();
+            }
+
+            std::string _impl_get_tex() const override {
+                return (node) ? node->get_tex_partial()
+                              : sham::format("Lazy node : {} (not built yet)\n", name);
+            }
+        };
     } // namespace
 
 } // namespace shammodels::sph
+
+template<class Tvec, template<class> class Kern>
+void shammodels::sph::Solver<Tvec, Kern>::add_to_step_begin_sequence(
+    std::shared_ptr<shamrock::solvergraph::INode> node) {
+
+    auto &nodes = storage.step_begin_nodes;
+    if (std::find(nodes.begin(), nodes.end(), node) != nodes.end()) {
+        return;
+    }
+
+    nodes.push_back(std::move(node));
+    storage.step_begin_sequence = std::make_shared<shamrock::solvergraph::OperationSequence>(
+        "step begin", std::vector<std::shared_ptr<shamrock::solvergraph::INode>>(nodes));
+}
+
+template<class Tvec, template<class> class Kern>
+auto shammodels::sph::Solver<Tvec, Kern>::get_constant_G_edge()
+    -> std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> {
+
+    using namespace shamrock::solvergraph;
+
+    SolverGraph &solver_graph = storage.solver_graph;
+
+    if (!solver_graph.has_edge("constant_G")) {
+        solver_graph.register_edge("constant_G", IDataEdge<Tscal>("constant_G", "G"));
+    }
+
+    if (!solver_graph.has_node("set_constant_G")) {
+        auto set_constant_G = solver_graph.register_node(
+            "set_constant_G", NodeSetEdge<IDataEdge<Tscal>>([this](IDataEdge<Tscal> &constant_G) {
+                constant_G.data = solver_config.get_constant_G();
+            }));
+        shambase::get_check_ref(set_constant_G)
+            .set_edges(solver_graph.get_edge_ptr<IDataEdge<Tscal>>("constant_G"));
+
+        // the first request may happen in the middle of a step, after the step begin sequence
+        // has been evaluated, so set the edge right away
+        shambase::get_check_ref(set_constant_G).evaluate();
+    }
+
+    add_to_step_begin_sequence(solver_graph.get_node_ptr_base("set_constant_G"));
+
+    return solver_graph.get_edge_ptr<IDataEdge<Tscal>>("constant_G");
+}
 
 template<class Tvec, template<class> class Kern>
 void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
@@ -1031,16 +1130,8 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
     // sink ext force (pairwise self-gravity between sink particles)
     ////////////////////////////////////////////////////////////////////////////////////////
     {
-        solver_graph.register_edge("sink_ext_force_G", IDataEdge<Tscal>("G", "G"));
         solver_graph.register_edge(
             "sink_ext_force_epsilon", IDataEdge<Tscal>("epsilon_grav_sink", "\\epsilon"));
-
-        auto set_G = solver_graph.register_node(
-            "set_sink_ext_force_G", NodeSetEdge<IDataEdge<Tscal>>([&](IDataEdge<Tscal> &g_edge) {
-                g_edge.data = solver_config.get_constant_G();
-            }));
-        shambase::get_check_ref(set_G).set_edges(
-            solver_graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_G"));
 
         auto set_epsilon = solver_graph.register_node(
             "set_sink_ext_force_epsilon",
@@ -1062,22 +1153,30 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
             .set_edges(
                 sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
 
-        auto self_gravity
-            = solver_graph.register_node("sink_self_gravity", modules::SinkSelfGravityHost<Tvec>{});
-        shambase::get_check_ref(self_gravity)
-            .set_edges(
-                solver_graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_G"),
-                solver_graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_epsilon"),
-                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_pos"),
-                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>("sink_mass"),
-                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
+        // built on first use (i.e. once there are sinks) so that constant_G is only requested
+        // (and thus set at the beginning of every step) when it is actually needed
+        auto self_gravity = solver_graph.register_node(
+            "sink_self_gravity_lazy", LazyNode("sink_self_gravity", [this]() {
+                SolverGraph &graph = storage.solver_graph;
+                auto &sync         = scheduler().synchronized_data;
+
+                auto node = graph.register_node(
+                    "sink_self_gravity", modules::SinkSelfGravityHost<Tvec>{});
+                shambase::get_check_ref(node).set_edges(
+                    get_constant_G_edge(),
+                    graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_epsilon"),
+                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_pos"),
+                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>("sink_mass"),
+                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
+
+                return graph.get_node_ptr_base("sink_self_gravity");
+            }));
 
         auto ext_force_body = solver_graph.register_node(
             "sink_ext_force_body",
             OperationSequence(
                 "sink ext force body",
                 {
-                    set_G,
                     set_epsilon,
                     reset_acc_ext,
                     self_gravity,
@@ -1323,14 +1422,7 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
 
         const u32 ixyz = pdl.get_field_idx<Tvec>("xyz");
 
-        auto constant_G = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("", "");
-
-        shamrock::solvergraph::NodeSetEdge<shamrock::solvergraph::IDataEdge<Tscal>> set_constant_G(
-            [&](shamrock::solvergraph::IDataEdge<Tscal> &constant_G) {
-                constant_G.data = solver_config.get_constant_G();
-            });
-
-        set_constant_G.set_edges(constant_G);
+        auto constant_G = get_constant_G_edge();
 
         auto field_xyz = shamrock::solvergraph::FieldRefs<Tvec>::make_shared("", "");
 
@@ -1398,7 +1490,6 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
                 "self gravity",
                 {
                     shambase::to_shared(std::move(set_gpart_mass)),
-                    shambase::to_shared(std::move(set_constant_G)),
                     shambase::to_shared(std::move(set_field_xyz)),
                     shambase::to_shared(std::move(set_field_axyz_ext)),
                     shambase::to_shared(std::move(set_sizes)),
@@ -2886,7 +2977,9 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
     derivs.update_derivs(dt_hydro);
 
     modules::ExternalForces<Tvec, Kern> ext_forces(context, solver_config, storage);
-    ext_forces.add_ext_forces();
+    ext_forces.add_ext_forces([this]() {
+        return get_constant_G_edge();
+    });
 }
 
 template<class Tvec, template<class> class Kern>
@@ -2984,11 +3077,18 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
         // Solver evaluation
         ////////////////////////////////////////////////////////////////////////////////////////
 
+        // setters of the edges requested on demand (e.g. get_constant_G_edge)
+        if (storage.step_begin_sequence) {
+            storage.step_begin_sequence->evaluate();
+        }
+
         shambase::get_check_ref(storage.solver_sequence).evaluate();
     }
 
     modules::ExternalForces<Tvec, Kern> ext_forces(context, solver_config, storage);
-    ext_forces.compute_ext_forces_indep_v();
+    ext_forces.compute_ext_forces_indep_v([this]() {
+        return get_constant_G_edge();
+    });
 
     gen_serial_patch_tree();
 
@@ -4078,8 +4178,7 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                 // sink sink CFL
 
                 std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> G_edge
-                    = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("G", "G");
-                G_edge->data = solver_config.get_constant_G();
+                    = get_constant_G_edge();
 
                 std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> sink_sink_cfl
                     = shamrock::solvergraph::IDataEdge<Tscal>::make_shared(

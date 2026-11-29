@@ -44,7 +44,8 @@ namespace shambase {
 } // namespace shambase
 
 template<class Tvec, template<class> class SPHKernel>
-void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forces_indep_v() {
+void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forces_indep_v(
+    const ConstantEdgeGetter &get_constant_G_edge) {
 
     StackEntry stack_loc{};
 
@@ -65,7 +66,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
         field.field_raz();
     });
 
-    sink_update.compute_sph_forces();
+    sink_update.compute_sph_forces(get_constant_G_edge);
 
     if (solver_config.ext_force_config.ext_forces.empty()) {
         return;
@@ -111,24 +112,18 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
     set_sizes.set_edges(sizes);
     set_sizes.evaluate();
 
-    auto constant_G = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("", "");
+    // constant_G is set at the beginning of the step, and only requested (through
+    // get_constant_G_edge) by the forces that use it
     auto constant_c = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("", "");
-
-    shamrock::solvergraph::NodeSetEdge<shamrock::solvergraph::IDataEdge<Tscal>> set_constant_G(
-        [&](shamrock::solvergraph::IDataEdge<Tscal> &constant_G) {
-            constant_G.data = solver_config.get_constant_G();
-        });
 
     shamrock::solvergraph::NodeSetEdge<shamrock::solvergraph::IDataEdge<Tscal>> set_constant_c(
         [&](shamrock::solvergraph::IDataEdge<Tscal> &constant_c) {
             constant_c.data = solver_config.get_constant_c();
         });
 
-    set_constant_G.set_edges(constant_G);
     set_constant_c.set_edges(constant_c);
 
     std::vector<std::shared_ptr<shamrock::solvergraph::INode>> add_ext_forces_seq{};
-    add_ext_forces_seq.push_back(shambase::to_shared(std::move(set_constant_G)));
     add_ext_forces_seq.push_back(shambase::to_shared(std::move(set_constant_c)));
 
     for (auto var_force : solver_config.ext_force_config.ext_forces) {
@@ -153,7 +148,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
 
             common::modules::AddForceCentralGravPotential<Tvec> add_force_central_grav_potential;
             add_force_central_grav_potential.set_edges(
-                constant_G, central_mass, central_pos, field_xyz, sizes, field_axyz_ext);
+                get_constant_G_edge(), central_mass, central_pos, field_xyz, sizes, field_axyz_ext);
 
             add_ext_forces_seq.push_back(
                 std::make_shared<shamrock::solvergraph::OperationSequence>(
@@ -184,7 +179,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
 
             common::modules::AddForcePaczynskiWiita<Tvec> add_force_paczynski_wiita;
             add_force_paczynski_wiita.set_edges(
-                constant_G,
+                get_constant_G_edge(),
                 constant_c,
                 central_mass,
                 central_pos,
@@ -229,7 +224,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
 
             common::modules::AddForceCentralGravPotential<Tvec> add_force_central_grav_potential;
             add_force_central_grav_potential.set_edges(
-                constant_G, central_mass, central_pos, field_xyz, sizes, field_axyz_ext);
+                get_constant_G_edge(), central_mass, central_pos, field_xyz, sizes, field_axyz_ext);
 
             add_ext_forces_seq.push_back(
                 std::make_shared<shamrock::solvergraph::OperationSequence>(
@@ -282,7 +277,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::compute_ext_forc
 
             common::modules::AddForceVerticalDiscPotential<Tvec> add_force_vertical_disc_potential;
             add_force_vertical_disc_potential.set_edges(
-                constant_G, central_mass, R0, field_xyz, sizes, field_axyz_ext);
+                get_constant_G_edge(), central_mass, R0, field_xyz, sizes, field_axyz_ext);
 
             add_ext_forces_seq.push_back(
                 std::make_shared<shamrock::solvergraph::OperationSequence>(
@@ -329,7 +324,8 @@ std::shared_ptr<shamrock::solvergraph::INode> register_constant_set(
 }
 
 template<class Tvec, template<class> class SPHKernel>
-void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::add_ext_forces() {
+void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::add_ext_forces(
+    const ConstantEdgeGetter &get_constant_G_edge) {
 
     StackEntry stack_loc{};
 
@@ -372,24 +368,20 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::add_ext_forces()
     using namespace shamrock::solvergraph;
     SolverGraph solver_graph{};
 
-    auto set_constant_G = register_constant_set<Tscal>(solver_graph, "constant_G", [&]() {
-        return solver_config.get_constant_G();
-    });
+    // constant_G is set at the beginning of the step, and only requested (through
+    // get_constant_G_edge) by the forces that use it
     auto set_constant_c = register_constant_set<Tscal>(solver_graph, "constant_c", [&]() {
         return solver_config.get_constant_c();
     });
 
-    bool is_G_needed = false;
     bool is_c_needed = false;
 
     for (auto var_force : solver_config.ext_force_config.ext_forces) {
         if (EF_PointMass *ext_force = std::get_if<EF_PointMass>(&var_force.val)) {
 
         } else if (EF_PN_PW *ext_force = std::get_if<EF_PN_PW>(&var_force.val)) {
-            is_G_needed = true;
             is_c_needed = true;
         } else if (EF_LenseThirring *ext_force = std::get_if<EF_LenseThirring>(&var_force.val)) {
-            is_G_needed = true;
             is_c_needed = true;
         } else if (
             EF_ShearingBoxForce *ext_force = std::get_if<EF_ShearingBoxForce>(&var_force.val)) {
@@ -406,9 +398,6 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::add_ext_forces()
 
     std::vector<std::shared_ptr<shamrock::solvergraph::INode>> add_ext_forces_seq{};
 
-    if (is_G_needed) {
-        add_ext_forces_seq.push_back(set_constant_G);
-    }
     if (is_c_needed) {
         add_ext_forces_seq.push_back(set_constant_c);
     }
@@ -510,7 +499,7 @@ void shammodels::sph::modules::ExternalForces<Tvec, SPHKernel>::add_ext_forces()
                 prefix_lt, shammodels::common::modules::AddForceLenseThirring<Tvec>());
             shambase::get_check_ref(add_force_lense_thirring)
                 .set_edges(
-                    solver_graph.get_edge_ptr<IDataEdge<Tscal>>("constant_G"),
+                    get_constant_G_edge(),
                     solver_graph.get_edge_ptr<IDataEdge<Tscal>>("constant_c"),
                     solver_graph.get_edge_ptr<IDataEdge<Tscal>>(prefix_cmass),
                     solver_graph.get_edge_ptr<IDataEdge<Tvec>>(prefix_central_pos),
