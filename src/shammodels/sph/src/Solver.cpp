@@ -135,10 +135,8 @@
 #include "shamtree/KarrasRadixTreeField.hpp"
 #include "shamtree/TreeTraversalCache.hpp"
 #include <algorithm>
-#include <functional>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 namespace shambase {
@@ -269,57 +267,6 @@ namespace shammodels::sph {
             return sg_inode;
         }
 
-        /**
-         * @brief Node built on its first evaluation, then cached and evaluated as is
-         *
-         * Allows wiring into the graph at init a node that needs an edge requested on demand
-         * (e.g. Solver::get_constant_G_edge), while only requesting that edge once the node
-         * actually runs.
-         */
-        class LazyNode : public shamrock::solvergraph::INode {
-            using INode = shamrock::solvergraph::INode;
-
-            std::string name;
-            std::function<std::shared_ptr<INode>()> builder;
-            std::shared_ptr<INode> node;
-
-            public:
-            LazyNode(std::string name, std::function<std::shared_ptr<INode>()> builder)
-                : name(std::move(name)), builder(std::move(builder)) {
-                // owns no ro/rw edges, so record the self state_update manually (see
-                // OperationSequence)
-                notify_self_state_update();
-            }
-
-            void _impl_evaluate_internal() override {
-                if (!node) {
-                    node = builder();
-                }
-                shambase::get_check_ref(node).evaluate();
-            }
-
-            std::string _impl_get_label() const override { return name; }
-
-            std::string _impl_get_dot_graph_partial() const override {
-                return (node) ? node->get_dot_graph_partial()
-                              : INode::_impl_get_dot_graph_partial();
-            }
-
-            std::string _impl_get_dot_graph_node_start() const override {
-                return (node) ? node->get_dot_graph_node_start()
-                              : INode::_impl_get_dot_graph_node_start();
-            }
-
-            std::string _impl_get_dot_graph_node_end() const override {
-                return (node) ? node->get_dot_graph_node_end()
-                              : INode::_impl_get_dot_graph_node_end();
-            }
-
-            std::string _impl_get_tex() const override {
-                return (node) ? node->get_tex_partial()
-                              : sham::format("Lazy node : {} (not built yet)\n", name);
-            }
-        };
     } // namespace
 
 } // namespace shammodels::sph
@@ -334,8 +281,18 @@ void shammodels::sph::Solver<Tvec, Kern>::add_to_step_begin_sequence(
     }
 
     nodes.push_back(std::move(node));
-    storage.step_begin_sequence = std::make_shared<shamrock::solvergraph::OperationSequence>(
+
+    // an OperationSequence is immutable, so rebuild it and swap it in the graph
+    auto seq = std::make_shared<shamrock::solvergraph::OperationSequence>(
         "step begin", std::vector<std::shared_ptr<shamrock::solvergraph::INode>>(nodes));
+
+    shamrock::solvergraph::SolverGraph &solver_graph = storage.solver_graph;
+    if (solver_graph.has_node("step begin")) {
+        solver_graph.get_node_ptr_base("step begin") = seq;
+    } else {
+        solver_graph.register_node_ptr_base("step begin", seq);
+    }
+    storage.step_begin_sequence = seq;
 }
 
 template<class Tvec, template<class> class Kern>
@@ -1153,24 +1110,15 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
             .set_edges(
                 sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
 
-        // built on first use (i.e. once there are sinks) so that constant_G is only requested
-        // (and thus set at the beginning of every step) when it is actually needed
-        auto self_gravity = solver_graph.register_node(
-            "sink_self_gravity_lazy", LazyNode("sink_self_gravity", [this]() {
-                SolverGraph &graph = storage.solver_graph;
-                auto &sync         = scheduler().synchronized_data;
-
-                auto node = graph.register_node(
-                    "sink_self_gravity", modules::SinkSelfGravityHost<Tvec>{});
-                shambase::get_check_ref(node).set_edges(
-                    get_constant_G_edge(),
-                    graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_epsilon"),
-                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_pos"),
-                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>("sink_mass"),
-                    sync.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
-
-                return graph.get_node_ptr_base("sink_self_gravity");
-            }));
+        auto self_gravity
+            = solver_graph.register_node("sink_self_gravity", modules::SinkSelfGravityHost<Tvec>{});
+        shambase::get_check_ref(self_gravity)
+            .set_edges(
+                get_constant_G_edge(),
+                solver_graph.get_edge_ptr<IDataEdge<Tscal>>("sink_ext_force_epsilon"),
+                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_pos"),
+                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>("sink_mass"),
+                sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tvec>>>("sink_acc_ext"));
 
         auto ext_force_body = solver_graph.register_node(
             "sink_ext_force_body",

@@ -360,9 +360,6 @@ namespace shammodels::sph {
          * edge is valid even when requested in the middle of a step. The setter is added to the
          * step begin sequence (if not already in it), so the edge is refreshed at the beginning
          * of every following step.
-         *
-         * Request the edge only when G is actually used, so that the setter (and the unit system
-         * warning it may print) does not run for simulations that never use G.
          */
         std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> get_constant_G_edge();
 
