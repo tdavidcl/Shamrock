@@ -47,7 +47,6 @@
 #include "shamrock/solvergraph/IFieldSpan.hpp"
 #include "shamrock/solvergraph/Indexes.hpp"
 #include "shamsolvergraph/edge/IDataEdge.hpp"
-#include <type_traits>
 #include <memory>
 #include <vector>
 
@@ -147,8 +146,7 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
     u32 iomega_interf = ghost_layout.get_field_idx<Tscal>("omega");
 
     // with MHD the signal velocity uses the fast magnetosonic speed instead of cs
-    bool use_mhd     = solver_config.has_field_b_on_rho();
-    Tscal const mu_0 = (use_mhd) ? solver_config.get_constant_mu_0() : Tscal{0};
+    bool use_mhd = solver_config.has_field_b_on_rho();
 
     const Tscal pmass    = solver_config.gpart_mass;
     const Tscal alpha_u  = cfg.alpha_u;
@@ -178,12 +176,6 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
         tree::ObjectCache &pcache
             = shambase::get_check_ref(storage.neigh_cache).get_cache(cur_p.id_patch);
 
-        // B/rho is only read with MHD
-        OptionalReadBuf<Tvec> opt_B_on_rho{
-            (use_mhd) ? sham::to_opt_ref(mpdat.get_field_buf_ref<Tvec>(
-                            ghost_layout.get_field_idx<Tvec>("B/rho")))
-                      : sham::empty_buf_ref<Tvec>()};
-
         /////////////////////////////////////////////
 
         sham::DeviceQueue &q = shamsys::instance::get_compute_scheduler().get_queue();
@@ -192,10 +184,135 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
         shamlog_debug_sycl_ln("deriv kernel", "alpha_AV :", alpha_AV);
         shamlog_debug_sycl_ln("deriv kernel", "beta_AV  :", beta_AV);
 
-        // the MHD / non-MHD variant is selected on the host, each kernel is compiled without the
-        // runtime switch
-        auto compute_forces = [&](auto mhd_tag) {
-            constexpr bool mhd = decltype(mhd_tag)::value;
+        if (!use_mhd) {
+            sham::kernel_call(
+                q,
+                sham::MultiRef{
+                    pcache,
+                    buf_xyz,
+                    buf_vxyz,
+                    buf_hpart,
+                    buf_omega,
+                    buf_uint,
+                    buf_pressure,
+                    buf_cs},
+                sham::MultiRef{buf_axyz, buf_duint},
+                pdat.get_obj_cnt(),
+                [pmass, alpha_u, alpha_AV, beta_AV](
+                    u32 id_a,
+                    auto ploop_ptrs,
+                    const Tvec *__restrict xyz,
+                    const Tvec *__restrict vxyz,
+                    const Tscal *__restrict hpart,
+                    const Tscal *__restrict omega,
+                    const Tscal *__restrict u, // TODO rename to uint
+                    const Tscal *__restrict pressure,
+                    const Tscal *__restrict cs,
+                    Tvec *__restrict axyz,
+                    Tscal *__restrict du) {
+                    tree::ObjectCacheIterator particle_looper(ploop_ptrs);
+
+                    constexpr Tscal Rker2 = Kernel::Rkern * Kernel::Rkern;
+
+                    using namespace shamrock::sph;
+
+                    Tvec sum_axyz  = {0, 0, 0};
+                    Tscal sum_du_a = 0;
+
+                    Tscal h_a       = hpart[id_a];
+                    Tvec xyz_a      = xyz[id_a];
+                    Tvec vxyz_a     = vxyz[id_a];
+                    Tscal P_a       = pressure[id_a];
+                    Tscal omega_a   = omega[id_a];
+                    const Tscal u_a = u[id_a];
+
+                    Tscal rho_a     = rho_h(pmass, h_a, Kernel::hfactd);
+                    Tscal rho_a_sq  = rho_a * rho_a;
+                    Tscal rho_a_inv = 1. / rho_a;
+
+                    // f32 P_a     = cs * cs * rho_a;
+
+                    Tscal omega_a_rho_a_inv = 1 / (omega_a * rho_a);
+
+                    Tscal cs_a = cs[id_a];
+
+                    Tvec force_pressure{0, 0, 0};
+                    Tscal tmpdU_pressure = 0;
+
+                    particle_looper.for_each_object(id_a, [&](u32 id_b) {
+                        // compute only omega_a
+                        Tvec dr    = xyz_a - xyz[id_b];
+                        Tscal rab2 = sycl::dot(dr, dr);
+                        Tscal h_b  = hpart[id_b];
+
+                        if (rab2 > h_a * h_a * Rker2 && rab2 > h_b * h_b * Rker2) {
+                            return;
+                        }
+
+                        Tscal rab       = sycl::sqrt(rab2);
+                        Tvec vxyz_b     = vxyz[id_b];
+                        const Tscal u_b = u[id_b];
+
+                        Tscal rho_b = rho_h(pmass, h_b, Kernel::hfactd);
+                        Tscal P_b   = pressure[id_b];
+                        // f32 P_b     = cs * cs * rho_b;
+                        Tscal omega_b = omega[id_b];
+                        Tscal cs_b    = cs[id_b];
+
+                        const Tscal alpha_a = alpha_AV;
+                        const Tscal alpha_b = alpha_AV;
+
+                        Tscal Fab_a = Kernel::dW_3d(rab, h_a);
+                        Tscal Fab_b = Kernel::dW_3d(rab, h_b);
+
+                        Tvec v_ab = vxyz_a - vxyz_b;
+
+                        Tvec r_ab_unit = dr * sham::inv_sat_positive(rab);
+
+                        // f32 P_b     = cs * cs * rho_b;
+                        Tscal v_ab_r_ab     = sycl::dot(v_ab, r_ab_unit);
+                        Tscal abs_v_ab_r_ab = sycl::fabs(v_ab_r_ab);
+
+                        Tscal vsig_a = alpha_a * cs_a + beta_AV * abs_v_ab_r_ab;
+                        Tscal vsig_b = alpha_b * cs_b + beta_AV * abs_v_ab_r_ab;
+
+                        Tscal vsig_u = shamrock::sph::vsig_u(P_a, P_b, rho_a, rho_b);
+
+                        Tscal qa_ab = shamrock::sph::q_av(rho_a, vsig_a, v_ab_r_ab);
+                        Tscal qb_ab = shamrock::sph::q_av(rho_b, vsig_b, v_ab_r_ab);
+
+                        add_to_derivs_sph_artif_visco_cond(
+                            pmass,
+                            rho_a_sq,
+                            omega_a_rho_a_inv,
+                            rho_a_inv,
+                            rho_b,
+                            omega_a,
+                            omega_b,
+                            Fab_a,
+                            Fab_b,
+                            u_a,
+                            u_b,
+                            P_a,
+                            P_b,
+                            alpha_u,
+                            v_ab,
+                            r_ab_unit,
+                            vsig_u,
+                            qa_ab,
+                            qb_ab,
+                            force_pressure,
+                            tmpdU_pressure);
+                    });
+                    axyz[id_a] = force_pressure;
+                    du[id_a]   = tmpdU_pressure;
+                });
+        } else {
+            u32 iB_on_rho_interf = ghost_layout.get_field_idx<Tvec>("B/rho");
+            Tscal const mu_0     = solver_config.get_constant_mu_0();
+
+            sham::DeviceBuffer<Tvec> &buf_B_on_rho
+                = mpdat.get_field_buf_ref<Tvec>(iB_on_rho_interf);
 
             sham::kernel_call(
                 q,
@@ -208,7 +325,7 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
                     buf_uint,
                     buf_pressure,
                     buf_cs,
-                    opt_B_on_rho},
+                    buf_B_on_rho},
                 sham::MultiRef{buf_axyz, buf_duint},
                 pdat.get_obj_cnt(),
                 [pmass, alpha_u, alpha_AV, beta_AV, mu_0](
@@ -221,7 +338,7 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
                     const Tscal *__restrict u, // TODO rename to uint
                     const Tscal *__restrict pressure,
                     const Tscal *__restrict cs,
-                    const Tvec *__restrict B_on_rho, // nullptr if !use_mhd
+                    const Tvec *__restrict B_on_rho,
                     Tvec *__restrict axyz,
                     Tscal *__restrict du) {
                     tree::ObjectCacheIterator particle_looper(ploop_ptrs);
@@ -251,11 +368,8 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
                     Tscal cs_a = cs[id_a];
 
                     // signal speed (sound speed, or fast magnetosonic speed with MHD)
-                    Tscal c_sig_a = cs_a;
-                    if constexpr (mhd) {
-                        c_sig_a = shamphys::MHD_physics<Tvec, Tscal>::v_shock(
-                            cs_a, B_on_rho[id_a] * rho_a, rho_a, mu_0);
-                    }
+                    Tscal c_sig_a = shamphys::MHD_physics<Tvec, Tscal>::v_shock(
+                        cs_a, B_on_rho[id_a] * rho_a, rho_a, mu_0);
 
                     Tvec force_pressure{0, 0, 0};
                     Tscal tmpdU_pressure = 0;
@@ -280,11 +394,8 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
                         Tscal omega_b = omega[id_b];
                         Tscal cs_b    = cs[id_b];
 
-                        Tscal c_sig_b = cs_b;
-                        if constexpr (mhd) {
-                            c_sig_b = shamphys::MHD_physics<Tvec, Tscal>::v_shock(
-                                cs_b, B_on_rho[id_b] * rho_b, rho_b, mu_0);
-                        }
+                        Tscal c_sig_b = shamphys::MHD_physics<Tvec, Tscal>::v_shock(
+                            cs_b, B_on_rho[id_b] * rho_b, rho_b, mu_0);
 
                         const Tscal alpha_a = alpha_AV;
                         const Tscal alpha_b = alpha_AV;
@@ -334,12 +445,6 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_cons
                     axyz[id_a] = force_pressure;
                     du[id_a]   = tmpdU_pressure;
                 });
-        };
-
-        if (!use_mhd) {
-            compute_forces(std::false_type{});
-        } else {
-            compute_forces(std::true_type{});
         }
     });
 }
