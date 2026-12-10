@@ -475,6 +475,14 @@ namespace shamrock::solvergraph {
             std::sort(ret.begin(), ret.end());
             return ret;
         }
+
+        /**
+         * @brief BibTeX bibliography of every node registered in the graph (and of the nodes
+         * nested in them), deduplicated and sorted by key, with the Shamrock paper first.
+         *
+         * Defined in Bibliography.cpp, see CitationCollector.
+         */
+        std::string get_bibliography() const;
     };
 
 } // namespace shamrock::solvergraph

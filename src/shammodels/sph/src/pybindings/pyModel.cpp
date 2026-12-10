@@ -31,6 +31,7 @@
 #include "shamphys/SodTube.hpp"
 #include "shampylib/PatchDataToPy.hpp"
 #include "shamrock/scheduler/PatchScheduler.hpp"
+#include "shamsolvergraph/Bibliography.hpp"
 #include "sph_pybindings.hpp"
 #include <pybind11/numpy.h>
 #include <memory>
@@ -88,6 +89,22 @@ namespace shammodels::sph::pybindings {
         cls.def("get_solver_dot_graph", [](T &self) {
             return shambase::get_check_ref(self.solver.storage.solver_sequence).get_dot_graph();
         });
+        cls.def(
+            "get_bibliography",
+            [](T &self) {
+                shamrock::solvergraph::CitationCollector collector;
+                collector.add_graph(self.solver.storage.solver_graph);
+                if (self.solver.storage.solver_sequence) {
+                    collector.add_node(*self.solver.storage.solver_sequence);
+                }
+                return collector.render_bibliography();
+            },
+            R"==(
+    BibTeX bibliography (LaTeX compatible) of the papers implemented by the nodes of the solver
+    graph, starting with the Shamrock paper. Comments above each entry list the citing nodes.
+
+    The solver graph is built by `init_scheduler` (or when loading a dump), so call this after.
+)==");
         cls.def("get_box_dim_fcc_3d", [](T &self, f64 dr, u32 xcnt, u32 ycnt, u32 zcnt) {
             return self.get_box_dim_fcc_3d(dr, xcnt, ycnt, zcnt);
         });
