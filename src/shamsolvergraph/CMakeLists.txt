@@ -13,6 +13,26 @@ project(Shamsolvergraph CXX C)
 # new/removed files.
 file(GLOB_RECURSE shamsolvergraph_srcs CONFIGURE_DEPENDS "*.cpp")
 
+# Embed doc/shamrock.bib (the central bibliography cited by solver graph nodes) as a C++ source.
+# The file is split in chunks of raw string literals to stay clear of compiler string literal
+# length limits. Editing the .bib file reruns cmake, which regenerates the source.
+set(SHAMROCK_BIB_FILE "${CMAKE_CURRENT_LIST_DIR}/../../doc/shamrock.bib")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SHAMROCK_BIB_FILE}")
+file(READ "${SHAMROCK_BIB_FILE}" shamrock_bib_content)
+string(LENGTH "${shamrock_bib_content}" shamrock_bib_length)
+set(shamrock_bib_chunks "")
+set(shamrock_bib_offset 0)
+while(shamrock_bib_offset LESS shamrock_bib_length)
+    string(SUBSTRING "${shamrock_bib_content}" ${shamrock_bib_offset} 4000 shamrock_bib_chunk)
+    string(APPEND shamrock_bib_chunks "        R\"shambib(${shamrock_bib_chunk})shambib\",\n")
+    math(EXPR shamrock_bib_offset "${shamrock_bib_offset} + 4000")
+endwhile()
+set(shamsolvergraph_bib_src "${CMAKE_CURRENT_BINARY_DIR}/generated/shamsolvergraph_bib.cpp")
+configure_file(
+    "${CMAKE_CURRENT_LIST_DIR}/src/shamsolvergraph_bib.cpp.in" "${shamsolvergraph_bib_src}" @ONLY
+)
+list(APPEND shamsolvergraph_srcs "${shamsolvergraph_bib_src}")
+
 if(SHAMROCK_USE_SHARED_LIB)
     message("-- adding shamsolvergraph target (Shared lib)")
     add_library(shamsolvergraph SHARED ${shamsolvergraph_srcs})

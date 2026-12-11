@@ -29,6 +29,8 @@
 #include "shammodels/ramses/Solver.hpp"
 #include "shammodels/ramses/modules/AnalysisSodTube.hpp"
 #include "shammodels/ramses/modules/render/GridRender.hpp"
+#include "shamsolvergraph/Bibliography.hpp"
+#include "shamsolvergraph/CitationCollector.hpp"
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <memory>
@@ -666,6 +668,20 @@ namespace shammodels::basegodunov {
                     return shambase::get_check_ref(self.solver.storage.solver_sequence)
                         .get_dot_graph();
                 })
+            .def(
+                "get_bibliography",
+                [](T &self) {
+                    shamrock::solvergraph::CitationCollector collector;
+                    collector.add_graph(self.solver.storage.solver_graph);
+                    if (self.solver.storage.solver_sequence) {
+                        collector.add_node(*self.solver.storage.solver_sequence);
+                    }
+                    return shamrock::solvergraph::render_bibliography(collector.get_uses());
+                },
+                R"==(
+    BibTeX bibliography (LaTeX compatible) of the papers implemented by the nodes of the solver
+    graph, starting with the Shamrock paper. Comments above each entry list the citing nodes.
+)==")
             .def(
                 "render_slice",
                 [](T &self, std::string name, std::string field_type, std::vector<Tvec> positions)
