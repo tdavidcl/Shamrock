@@ -364,16 +364,27 @@ namespace shammodels::sph {
          * Resets axyz_ext, adds the sink <-> SPH particles interaction ("sink sph forces") and
          * the external forces independent of the velocity. Called from init_solver_graph after
          * init_sink_sph_forces_graph.
+         *
+         * @param target_force_edge if set, name of an already registered IFieldSpan<Tvec> edge into
+         * which the forces are accumulated (it is reset first) instead of the axyz_ext field of the
+         * patch data. No accumulation edge is created in that case. Note that the sink <-> SPH
+         * particles interaction still writes into the axyz_ext field.
          */
-        void init_ext_forces_indep_v_graph();
+        void init_ext_forces_indep_v_graph(
+            std::optional<std::string> target_force_edge = std::nullopt);
 
         /**
          * @brief Registers the "external_forces" sequence in the solver graph
          *
          * Adds axyz_ext to axyz, then the velocity dependent external forces. Called from
          * init_solver_graph.
+         *
+         * @param target_force_edge if set, name of an already registered IFieldSpan<Tvec> edge into
+         * which the velocity dependent forces are accumulated instead of axyz. No accumulation edge
+         * is created in that case and axyz_ext is not added (the velocity independent forces are
+         * expected to already be in the target, see init_ext_forces_indep_v_graph).
          */
-        void init_add_ext_forces_graph();
+        void init_add_ext_forces_graph(std::optional<std::string> target_force_edge = std::nullopt);
 
         /// @brief Writes VTK dump file for visualization
         void vtk_do_dump(std::string filename, bool add_patch_world_id);
