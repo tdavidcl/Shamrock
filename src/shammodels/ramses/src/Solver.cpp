@@ -1958,7 +1958,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
                             constant_G->value = solver_config.get_constant_G();
 
                             modules::AddExtForceVerticalDiscPotential<Tvec> node{
-                                AMRBlock::block_size, cfg.central_mass, cfg.R0};
+                                AMRBlock::block_size, cfg.central_mass, cfg.R0, cfg.z0};
                             node.set_edges(
                                 storage.block_counts, storage.coordinates, constant_G, a_ext_level);
                             ext_force_sequence.push_back(

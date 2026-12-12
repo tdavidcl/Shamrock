@@ -55,11 +55,14 @@ namespace shammodels::basegodunov {
         };
 
         /// Thin disc vertical gravity of a central mass at cylindrical radius R0 (same force as
-        /// the SPH solver's `VerticalDiscPotential`):
-        /// a_z = -G M z / (R0^2 sqrt(R0^2 + z^2)) ~ -Omega_K^2 z for z << R0
+        /// the SPH solver's `VerticalDiscPotential`), with the midplane at height z0:
+        /// a_z = -G M (z - z0) / (R0^2 sqrt(R0^2 + (z - z0)^2)) ~ -Omega_K^2 (z - z0) for
+        /// |z - z0| << R0. The base grid starts at the origin, hence the z0 offset to put the
+        /// midplane at the center of the box.
         struct VerticalDiscPotential {
             Tscal central_mass;
             Tscal R0;
+            Tscal z0 = 0;
         };
 
         using Variant = std::variant<ConstantGravity, PointMassGravity, VerticalDiscPotential>;
@@ -79,12 +82,16 @@ namespace shammodels::basegodunov {
             }
             ext_forces.push_back(PointMassGravity{mass, pos, epsilon_soft});
         }
-        inline void add_vertical_disc_potential(Tscal central_mass, Tscal R0) {
+        inline void add_vertical_disc_potential(Tscal central_mass, Tscal R0, Tscal z0 = 0) {
             if (!(std::isfinite(R0) && R0 > 0)) {
                 shambase::throw_with_loc<std::invalid_argument>(
                     "vertical disc potential: R0 must be finite and > 0");
             }
-            ext_forces.push_back(VerticalDiscPotential{central_mass, R0});
+            if (!std::isfinite(z0)) {
+                shambase::throw_with_loc<std::invalid_argument>(
+                    "vertical disc potential: z0 must be finite");
+            }
+            ext_forces.push_back(VerticalDiscPotential{central_mass, R0, z0});
         }
 
         inline bool is_coordinates_needed() const {
@@ -122,7 +129,8 @@ namespace shammodels::basegodunov {
                             nlohmann::json{
                                 {"force_type", "vertical_disc_potential"},
                                 {"central_mass", cfg.central_mass},
-                                {"R0", cfg.R0}});
+                                {"R0", cfg.R0},
+                                {"z0", cfg.z0}});
                     },
                 },
                 var_force);
@@ -153,7 +161,9 @@ namespace shammodels::basegodunov {
                     jforce.at("epsilon_soft").get<Tscal>());
             } else if (force_type == "vertical_disc_potential") {
                 p.add_vertical_disc_potential(
-                    jforce.at("central_mass").get<Tscal>(), jforce.at("R0").get<Tscal>());
+                    jforce.at("central_mass").get<Tscal>(),
+                    jforce.at("R0").get<Tscal>(),
+                    jforce.value("z0", Tscal(0)));
             } else {
                 shambase::throw_with_loc<std::runtime_error>(
                     "Invalid external force type: " + force_type);

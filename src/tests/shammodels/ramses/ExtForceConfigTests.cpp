@@ -92,7 +92,7 @@ NEW_TEST(Unittest, "shammodels/ramses/SolverConfig::ext_force_config", 1) {
 
     { // vertical disc potential json roundtrip
         Config in{};
-        in.ext_force_config.add_vertical_disc_potential(2.5, 0.75);
+        in.ext_force_config.add_vertical_disc_potential(2.5, 0.75, 0.5);
         REQUIRE(in.is_coordinate_field_required());
 
         Config out = json_roundtrip(in);
@@ -105,6 +105,22 @@ NEW_TEST(Unittest, "shammodels/ramses/SolverConfig::ext_force_config", 1) {
         if (f != nullptr) {
             REQUIRE_EQUAL(f->central_mass, 2.5);
             REQUIRE_EQUAL(f->R0, 0.75);
+            REQUIRE_EQUAL(f->z0, 0.5);
+        }
+    }
+
+    { // configs dumped before z0 was added have the midplane at z = 0
+        Config in{};
+        in.ext_force_config.add_vertical_disc_potential(2.5, 0.75, 0.5);
+        nlohmann::json j = in;
+        j.at("ext_force_config").at("force_list")[0].erase("z0");
+
+        Config out = j.get<Config>();
+        const VerticalDiscPotential *f
+            = std::get_if<VerticalDiscPotential>(&out.ext_force_config.ext_forces[0]);
+        REQUIRE(f != nullptr);
+        if (f != nullptr) {
+            REQUIRE_EQUAL(f->z0, 0.0);
         }
     }
 

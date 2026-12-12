@@ -16,7 +16,8 @@ CI test for the two time quadratures of the external forces source term
 It also checks the vertical disc potential (``cfg.add_ext_force_vertical_disc_potential``):
 one step of a uniform gas and dust at rest must give
 :math:`\\rho \\mathbf{v} = \\rho a_z(z) \\Delta t \\, \\mathbf{e}_z`, with
-:math:`a_z = -G M z / (R_0^2 \\sqrt{R_0^2 + z^2})` at the cell centers, in both modes.
+:math:`a_z = -G M (z - z_0) / (R_0^2 \\sqrt{R_0^2 + (z - z_0)^2})` at the cell centers, in both
+modes, with the midplane :math:`z_0` at the bottom and at the center of the box.
 """
 
 import numpy as np
@@ -220,7 +221,12 @@ def test_vertical_disc_potential():
     G_SI = shamrock.Constants(shamrock.UnitSystem()).G()
     units = shamrock.UnitSystem(unit_time=1.0, unit_length=1.0, unit_mass=1.0 / G_SI)
 
-    for mode in [ExtForceCoupling.Midpoint, ExtForceCoupling.Trapezoidal]:
+    cases = [
+        (mode, z0)
+        for mode in [ExtForceCoupling.Midpoint, ExtForceCoupling.Trapezoidal]
+        for z0 in [0.0, 0.5]
+    ]
+    for mode, z0 in cases:
         ctx = shamrock.Context()
         ctx.pdata_layout_new()
 
@@ -231,7 +237,7 @@ def test_vertical_disc_potential():
         cfg.set_eos_gamma(gamma)
         cfg.set_dust_mode_dhll(1)
         cfg.set_units(units)
-        cfg.add_ext_force_vertical_disc_potential(central_mass=central_mass, R0=R0)
+        cfg.add_ext_force_vertical_disc_potential(central_mass=central_mass, R0=R0, z0=z0)
         cfg.set_ext_force_coupling(mode)
         model.set_solver_config(cfg)
 
@@ -264,10 +270,12 @@ def test_vertical_disc_potential():
             ]
         )
 
-        # check that the box does sample the non linear part of the force
-        assert np.max(np.abs(z)) > 0.5 * R0
+        dz = z - z0
 
-        a_z = -central_mass * z / (R0**2 * np.sqrt(R0**2 + z**2))
+        # check that the box does sample the non linear part of the force
+        assert np.max(np.abs(dz)) > 0.5 * R0
+
+        a_z = -central_mass * dz / (R0**2 * np.sqrt(R0**2 + dz**2))
         a = np.stack([np.zeros_like(z), np.zeros_like(z), a_z], axis=1)
 
         scale = float(np.max(np.abs(a_z))) * dt
@@ -275,12 +283,14 @@ def test_vertical_disc_potential():
         err_rhov_d = max_rel_err(data["rhovel_dust"], rho_d0 * a * dt, rho_d0 * scale)
 
         print(
-            f"vertical disc potential {mode}: err rhovel = {err_rhov:.3e}, "
+            f"vertical disc potential {mode}, z0 = {z0}: err rhovel = {err_rhov:.3e}, "
             f"err rhovel_dust = {err_rhov_d:.3e}"
         )
 
-        assert err_rhov < 1e-13, f"{mode}: gas momentum is not rho a_z dt ({err_rhov})"
-        assert err_rhov_d < 1e-13, f"{mode}: dust momentum is not rho_d a_z dt ({err_rhov_d})"
+        assert err_rhov < 1e-13, f"{mode}, z0 = {z0}: gas momentum is not rho a_z dt ({err_rhov})"
+        assert err_rhov_d < 1e-13, (
+            f"{mode}, z0 = {z0}: dust momentum is not rho_d a_z dt ({err_rhov_d})"
+        )
 
 
 test_free_fall()

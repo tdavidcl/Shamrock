@@ -35,9 +35,10 @@
 
 namespace shammodels::basegodunov::modules {
 
-    /// Add the thin disc vertical acceleration of a central mass M at cylindrical radius R0,
-    /// a_z = -G M z / (R0^2 sqrt(R0^2 + z^2)) (same force as the SPH solver's
-    /// `VerticalDiscPotential`, see `shammodels::common::modules::AddForceVerticalDiscPotential`)
+    /// Add the thin disc vertical acceleration of a central mass M at cylindrical radius R0, with
+    /// the midplane at height z0, a_z = -G M (z - z0) / (R0^2 sqrt(R0^2 + (z - z0)^2)) (same force
+    /// as the SPH solver's `VerticalDiscPotential`, see
+    /// `shammodels::common::modules::AddForceVerticalDiscPotential`)
     template<class Tvec>
     class AddExtForceVerticalDiscPotential : public shamrock::solvergraph::INode {
 
@@ -46,10 +47,11 @@ namespace shammodels::basegodunov::modules {
         u32 block_size;     ///< number of cells per block
         Tscal central_mass; ///< mass of the central object
         Tscal R0;           ///< cylindrical radius of the local patch of disc
+        Tscal z0;           ///< height of the disc midplane
 
         public:
-        AddExtForceVerticalDiscPotential(u32 block_size, Tscal central_mass, Tscal R0)
-            : block_size(block_size), central_mass(central_mass), R0(R0) {}
+        AddExtForceVerticalDiscPotential(u32 block_size, Tscal central_mass, Tscal R0, Tscal z0)
+            : block_size(block_size), central_mass(central_mass), R0(R0), z0(z0) {}
 
         EXPAND_NODE_EDGES(NODE_EDGES)
 

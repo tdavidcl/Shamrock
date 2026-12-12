@@ -11,12 +11,12 @@
  * @file AddExtForceVerticalDiscPotential.cpp
  * @author Timothée David--Cléris (tim.shamrock@proton.me)
  * @brief Add the thin disc vertical acceleration of a central mass at cylindrical radius R0 at
- * the center of each cell, a_z = -GMz / (R0^2 sqrt(R0^2 + z^2)).
+ * the center of each cell, a_z = -GM(z - z0) / (R0^2 sqrt(R0^2 + (z - z0)^2)).
  */
 
 #include "shambase/string.hpp"
-#include "shammodels/ramses/modules/AddExtForceVerticalDiscPotential.hpp"
 #include "shambackends/kernel_call_distrib.hpp"
+#include "shammodels/ramses/modules/AddExtForceVerticalDiscPotential.hpp"
 #include "shamrock/patch/PatchDataField.hpp"
 #include "shamsys/NodeInstance.hpp"
 
@@ -41,10 +41,10 @@ namespace shammodels::basegodunov::modules {
             sham::DDMultiRef{edges.spans_coordinates.get_spans()},
             sham::DDMultiRef{edges.spans_a_ext.get_spans()},
             cell_counts,
-            [mGM_R02 = -central_mass * G / (R0 * R0),
-             R02     = R0 * R0](u32 i, const Tvec *__restrict cell_coor, Tvec *__restrict a_ext) {
+            [mGM_R02 = -central_mass * G / (R0 * R0), R02 = R0 * R0, z0 = z0](
+                u32 i, const Tvec *__restrict cell_coor, Tvec *__restrict a_ext) {
                 // thin disc approx: a_z = -GM z / (R0^2 sqrt(R0^2 + z^2)) ~ -Omega_K^2 z
-                Tscal z = cell_coor[i].z();
+                Tscal z = cell_coor[i].z() - z0;
                 a_ext[i].z() += mGM_R02 * z / sycl::sqrt(R02 + z * z);
             });
     }
@@ -55,12 +55,12 @@ namespace shammodels::basegodunov::modules {
         auto a_ext  = get_rw_edge_base(0).get_tex_symbol();
 
         std::string tex = R"tex(
-        Add the thin disc vertical gravity of a central mass $M$ at cylindrical radius $R_0$
-        to the external forces acceleration
+        Add the thin disc vertical gravity of a central mass $M$ at cylindrical radius $R_0$,
+        with the midplane at height $z_0$, to the external forces acceleration
 
         \begin{align}
         {a_ext}_{z,i} &= {a_ext}_{z,i} - \frac{G M z_i}{R_0^2 \sqrt{R_0^2 + z_i^2}},
-        \quad z_i = \left({coords}_i\right)_z
+        \quad z_i = \left({coords}_i\right)_z - z_0
         \end{align}
     )tex";
 
