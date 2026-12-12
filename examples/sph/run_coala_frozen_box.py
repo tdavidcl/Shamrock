@@ -96,6 +96,15 @@ mpl.rcParams.update(
         "xtick.labelsize": 8,
         "ytick.labelsize": 8,
         "lines.linewidth": 1.2,
+        # grayed dashed grid and boxed legends
+        "axes.grid": True,
+        "axes.grid.which": "both",
+        "grid.color": "0.6",
+        "grid.linestyle": "--",
+        "grid.linewidth": 0.4,
+        "grid.alpha": 0.5,
+        "legend.frameon": True,
+        "legend.framealpha": 1.0,
     }
 )
 
@@ -575,7 +584,6 @@ def plot_particle(itrack, filename):
         ],
         labels=["Shamrock", "Coala"],
         loc="lower left",
-        frameon=False,
         handlelength=1.5,
         handletextpad=0.4,
         borderaxespad=0.2,
@@ -674,7 +682,10 @@ if shamrock.sys.world_rank() == 0:
     ax_m.set_ylabel(r"$M_d(t)/M_d(t=0) - 1$")
     ax_m.set_xlabel(r"$t / t_{\rm coag}$")
     ax_m.ticklabel_format(axis="y", style="sci", scilimits=(0, 0))
-    ax_m.legend(loc="lower left", frameon=False)
+    # extra room below the curves for the legend
+    ymin, ymax = ax_m.get_ylim()
+    ax_m.set_ylim(ymin - 0.25 * (ymax - ymin), ymax)
+    ax_m.legend(loc="lower left", handlelength=1.5, handletextpad=0.4)
     for ext in ["png", "pdf"]:
         plt.savefig(sim_folder + f"dust_mass_conservation.{ext}")
     plt.show()
