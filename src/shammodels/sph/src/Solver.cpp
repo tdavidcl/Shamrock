@@ -87,6 +87,7 @@
 #include "shammodels/sph/modules/NodeMonofluidTVADustDensityClamp.hpp"
 #include "shammodels/sph/modules/ParticleReordering.hpp"
 #include "shammodels/sph/modules/SetDustStoppingTimeConstant.hpp"
+#include "shammodels/sph/modules/SetDustStoppingTimeDragCoefficient.hpp"
 #include "shammodels/sph/modules/SetDustStoppingTimeEpstein.hpp"
 #include "shammodels/sph/modules/SetWhenMask.hpp"
 #include "shammodels/sph/modules/SinkParticlesAccreteQuantities.hpp"
@@ -291,9 +292,8 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
     shamrock::patch::PatchDataLayerLayout &pdl = scheduler().pdl_old();
     bool has_b_field                           = solver_config.has_field_b_on_rho();
     bool has_psi_field                         = solver_config.has_field_psi_on_ch();
-    bool has_epsilon_field                     = solver_config.dust_config.has_epsilon_field();
-    bool has_deltav_field                      = solver_config.dust_config.has_deltav_field();
     bool has_s_j_field                         = solver_config.dust_config.has_s_j_field();
+    bool has_evolved_delta_v                   = solver_config.dust_config.has_evolved_delta_v();
     bool has_freeze_flag_field                 = solver_config.has_field_freeze_flag();
 
     using namespace shamrock::solvergraph;
@@ -335,8 +335,10 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
         if (has_psi_field) {
             ensure_cfl_detail_edge("divB_cleaning", "\\nabla \\cdot B\\ cleaning");
         }
-        if (has_s_j_field) {
+        if (has_s_j_field && !has_evolved_delta_v) {
             ensure_cfl_detail_edge("dust1_fluid", "dust\\ 1\\ fluid");
+        }
+        if (has_s_j_field) {
             ensure_cfl_detail_edge("dust_drift", "dust\\ drift");
         }
         // sinks can be added at any time, so this edge is always registered
@@ -384,20 +386,17 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
         solver_graph.register_edge("psi/ch", FieldRefs<Tscal>("psi/ch", "\\psi_{\\rm ch}"));
         solver_graph.register_edge("dpsi/ch", FieldRefs<Tscal>("dpsi/ch", "d\\psi_{\\rm ch}"));
     }
-    if (has_epsilon_field) {
-        solver_graph.register_edge("epsilon", FieldRefs<Tscal>("epsilon", "\\epsilon"));
-        solver_graph.register_edge("dtepsilon", FieldRefs<Tscal>("dtepsilon", "d\\epsilon"));
-    }
-    if (has_deltav_field) {
-        solver_graph.register_edge("deltav", FieldRefs<Tvec>("deltav", "\\Delta v"));
-        solver_graph.register_edge("dtdeltav", FieldRefs<Tvec>("dtdeltav", "d\\Delta v"));
-    }
     if (has_s_j_field) {
         solver_graph.register_edge("s_j", FieldRefs<Tscal>("s_j", "S_j"));
         solver_graph.register_edge("ds_j_dt", FieldRefs<Tscal>("ds_j_dt", "dS_j/dt"));
 
         u32 ndust = solver_config.dust_config.get_dust_nvar();
         solver_graph.register_edge("Ts_j", Field<Tscal>(ndust, "Ts_j", "Ts_j"));
+    }
+    if (has_evolved_delta_v) {
+        solver_graph.register_edge("delta_v", FieldRefs<Tvec>("delta_v", "\\Delta \\mathbf{v}_j"));
+        solver_graph.register_edge(
+            "ddelta_v_dt", FieldRefs<Tvec>("ddelta_v_dt", "d\\Delta \\mathbf{v}_j/dt"));
     }
     if (has_freeze_flag_field) {
         solver_graph.register_edge("freeze_flag", FieldRefs<u32>("freeze_flag", "f_{\\rm freeze}"));
@@ -544,46 +543,6 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
             attach_field_sequence.push_back(attach_dpsi_on_ch);
         }
 
-        if (has_epsilon_field) {
-            auto attach_epsilon = solver_graph.register_node(
-                "attach_epsilon", GetFieldRefFromLayer<Tscal>(pdl, "epsilon"));
-            shambase::get_check_ref(attach_epsilon)
-                .set_edges(
-                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
-                    solver_graph.get_edge_ptr<FieldRefs<Tscal>>("epsilon"));
-            attach_field_sequence.push_back(attach_epsilon);
-        }
-
-        if (has_epsilon_field) {
-            auto attach_dtepsilon = solver_graph.register_node(
-                "attach_dtepsilon", GetFieldRefFromLayer<Tscal>(pdl, "dtepsilon"));
-            shambase::get_check_ref(attach_dtepsilon)
-                .set_edges(
-                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
-                    solver_graph.get_edge_ptr<FieldRefs<Tscal>>("dtepsilon"));
-            attach_field_sequence.push_back(attach_dtepsilon);
-        }
-
-        if (has_deltav_field) {
-            auto attach_deltav = solver_graph.register_node(
-                "attach_deltav", GetFieldRefFromLayer<Tvec>(pdl, "deltav"));
-            shambase::get_check_ref(attach_deltav)
-                .set_edges(
-                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
-                    solver_graph.get_edge_ptr<FieldRefs<Tvec>>("deltav"));
-            attach_field_sequence.push_back(attach_deltav);
-        }
-
-        if (has_deltav_field) {
-            auto attach_dtdeltav = solver_graph.register_node(
-                "attach_dtdeltav", GetFieldRefFromLayer<Tvec>(pdl, "dtdeltav"));
-            shambase::get_check_ref(attach_dtdeltav)
-                .set_edges(
-                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
-                    solver_graph.get_edge_ptr<FieldRefs<Tvec>>("dtdeltav"));
-            attach_field_sequence.push_back(attach_dtdeltav);
-        }
-
         if (has_s_j_field) {
             auto attach_s_j
                 = solver_graph.register_node("attach_s_j", GetFieldRefFromLayer<Tscal>(pdl, "s_j"));
@@ -602,6 +561,26 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
                     solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
                     solver_graph.get_edge_ptr<FieldRefs<Tscal>>("ds_j_dt"));
             attach_field_sequence.push_back(attach_ds_j_dt);
+        }
+
+        if (has_evolved_delta_v) {
+            auto attach_delta_v = solver_graph.register_node(
+                "attach_delta_v", GetFieldRefFromLayer<Tvec>(pdl, "delta_v"));
+            shambase::get_check_ref(attach_delta_v)
+                .set_edges(
+                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
+                    solver_graph.get_edge_ptr<FieldRefs<Tvec>>("delta_v"));
+            attach_field_sequence.push_back(attach_delta_v);
+        }
+
+        if (has_evolved_delta_v) {
+            auto attach_ddelta_v_dt = solver_graph.register_node(
+                "attach_ddelta_v_dt", GetFieldRefFromLayer<Tvec>(pdl, "ddelta_v_dt"));
+            shambase::get_check_ref(attach_ddelta_v_dt)
+                .set_edges(
+                    solver_graph.get_edge_ptr<PatchDataLayerRefs>("scheduler_patchdata"),
+                    solver_graph.get_edge_ptr<FieldRefs<Tvec>>("ddelta_v_dt"));
+            attach_field_sequence.push_back(attach_ddelta_v_dt);
         }
         if (has_freeze_flag_field) {
             auto attach_freeze_flag = solver_graph.register_node(
@@ -649,17 +628,13 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
             add_freeze_node("dpsi/ch", Tscal{0}, 1);
         }
 
-        if (has_epsilon_field) {
-            u32 ndust = solver_config.dust_config.get_dust_nvar();
-            add_freeze_node("dtepsilon", Tscal{0}, ndust);
-        }
-        if (has_deltav_field) {
-            u32 ndust = solver_config.dust_config.get_dust_nvar();
-            add_freeze_node("dtdeltav", Tvec{0, 0, 0}, ndust);
-        }
         if (has_s_j_field) {
             u32 ndust = solver_config.dust_config.get_dust_nvar();
             add_freeze_node("ds_j_dt", Tscal{0}, ndust);
+        }
+        if (has_evolved_delta_v) {
+            u32 ndust = solver_config.dust_config.get_dust_nvar();
+            add_freeze_node("ddelta_v_dt", Tvec{0, 0, 0}, ndust);
         }
 
         solver_graph.register_node(
@@ -720,34 +695,10 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
                 half_step_sequence.push_back(half_step_psi_on_ch);
             }
 
-            if (has_epsilon_field) {
-                auto half_step_epsilon = solver_graph.register_node(
-                    prefix + "_epsilon", shammodels::common::modules::ForwardEuler<Tscal>{});
-                shambase::get_check_ref(half_step_epsilon)
-                    .set_edges(
-                        solver_graph.get_edge_ptr<IDataEdge<Tscal>>("dt_half"),
-                        solver_graph.get_edge_ptr<FieldRefs<Tscal>>("dtepsilon"),
-                        solver_graph.get_edge_ptr<Indexes<u32>>("part_counts"),
-                        solver_graph.get_edge_ptr<FieldRefs<Tscal>>("epsilon"));
-                half_step_sequence.push_back(half_step_epsilon);
-            }
-
-            if (has_deltav_field) {
-                auto half_step_deltav = solver_graph.register_node(
-                    prefix + "_deltav", shammodels::common::modules::ForwardEuler<Tvec>{});
-                shambase::get_check_ref(half_step_deltav)
-                    .set_edges(
-                        solver_graph.get_edge_ptr<IDataEdge<Tscal>>("dt_half"),
-                        solver_graph.get_edge_ptr<FieldRefs<Tvec>>("dtdeltav"),
-                        solver_graph.get_edge_ptr<Indexes<u32>>("part_counts"),
-                        solver_graph.get_edge_ptr<FieldRefs<Tvec>>("deltav"));
-                half_step_sequence.push_back(half_step_deltav);
-            }
-
             if (has_s_j_field) {
                 u32 ndust = solver_config.dust_config.get_dust_nvar();
 
-                auto &cfg = solver_config.dust_config.get_monofluid_tva();
+                auto &cfg = solver_config.dust_config.get_monofluid_sj_options();
 
                 if (cfg.ensure_s_j_positivity) {
                     auto half_step_s_j = solver_graph.register_node(
@@ -793,6 +744,20 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
                             solver_graph.get_edge_ptr<FieldRefs<Tscal>>("s_j"));
                     half_step_sequence.push_back(half_step_s_j_density_clamp);
                 }
+            }
+
+            if (has_evolved_delta_v) {
+                // explicit for now, the analytic implicit drag will replace this half step
+                u32 ndust              = solver_config.dust_config.get_dust_nvar();
+                auto half_step_delta_v = solver_graph.register_node(
+                    prefix + "_delta_v", shammodels::common::modules::ForwardEuler<Tvec>(ndust));
+                shambase::get_check_ref(half_step_delta_v)
+                    .set_edges(
+                        solver_graph.get_edge_ptr<IDataEdge<Tscal>>("dt_half"),
+                        solver_graph.get_edge_ptr<FieldRefs<Tvec>>("ddelta_v_dt"),
+                        solver_graph.get_edge_ptr<Indexes<u32>>("part_counts"),
+                        solver_graph.get_edge_ptr<FieldRefs<Tvec>>("delta_v"));
+                half_step_sequence.push_back(half_step_delta_v);
             }
 
             return OperationSequence("half step", std::move(half_step_sequence));
@@ -1001,7 +966,7 @@ void shammodels::sph::Solver<Tvec, Kern>::init_solver_graph() {
             = sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>("sink_mass");
         auto sink_accr_radii = sync_data.get_edge_ptr<IDataEdgeSerializable<std::vector<Tscal>>>(
             "sink_accretion_radius");
-        // only registered with monofluid TVA dust (see synchronized edges above)
+        // only registered with one-fluid dust (see synchronized edges above)
         std::optional<std::shared_ptr<IDataEdgeSerializable<std::vector<Tscal>>>>
             sink_accreted_dust_mass = std::nullopt;
         if (sink_acc_ndust > 0) {
@@ -2475,13 +2440,12 @@ void shammodels::sph::Solver<Tvec, Kern>::communicate_merge_ghosts_fields() {
     bool has_alphaAV_field    = solver_config.has_field_alphaAV();
     bool has_soundspeed_field = solver_config.ghost_has_soundspeed();
 
-    bool has_b_field       = solver_config.has_field_b_on_rho();
-    bool has_psi_field     = solver_config.has_field_psi_on_ch();
-    bool has_curl_b_field  = solver_config.has_field_curl_b();
-    bool has_epsilon_field = solver_config.dust_config.has_epsilon_field();
-    bool has_deltav_field  = solver_config.dust_config.has_deltav_field();
-    bool has_s_j_field     = solver_config.dust_config.has_s_j_field();
-    bool has_eta_field     = solver_config.has_field_eta();
+    bool has_b_field         = solver_config.has_field_b_on_rho();
+    bool has_psi_field       = solver_config.has_field_psi_on_ch();
+    bool has_curl_b_field    = solver_config.has_field_curl_b();
+    bool has_s_j_field       = solver_config.dust_config.has_s_j_field();
+    bool has_evolved_delta_v = solver_config.dust_config.has_evolved_delta_v();
+    bool has_eta_field       = solver_config.has_field_eta();
 
     PatchDataLayerLayout &pdl = scheduler().pdl_old();
     const u32 ixyz            = pdl.get_field_idx<Tvec>("xyz");
@@ -2510,9 +2474,8 @@ void shammodels::sph::Solver<Tvec, Kern>::communicate_merge_ghosts_fields() {
     const u32 ipsi_cons     = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("psi_cons") : -1;
     const u32 iu_mhd        = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("u_mhd") : -1;
 
-    const u32 iepsilon = (has_epsilon_field) ? pdl.get_field_idx<Tscal>("epsilon") : 0;
-    const u32 ideltav  = (has_deltav_field) ? pdl.get_field_idx<Tvec>("deltav") : 0;
     const u32 is_j     = (has_s_j_field) ? pdl.get_field_idx<Tscal>("s_j") : 0;
+    const u32 idelta_v = (has_evolved_delta_v) ? pdl.get_field_idx<Tvec>("delta_v") : 0;
 
     const u32 ieta_o  = (has_eta_field) ? pdl.get_field_idx<Tscal>("eta_o") : 0;
     const u32 ieta_h  = (has_eta_field) ? pdl.get_field_idx<Tscal>("eta_h") : 0;
@@ -2535,10 +2498,9 @@ void shammodels::sph::Solver<Tvec, Kern>::communicate_merge_ghosts_fields() {
     const u32 ipsi_interf   = (has_psi_field) ? ghost_layout.get_field_idx<Tscal>("psi/ch") : 0;
     const u32 icurlB_interf = (has_curl_b_field) ? ghost_layout.get_field_idx<Tvec>("curlB") : 0;
 
-    const u32 iepsilon_interf
-        = (has_epsilon_field) ? ghost_layout.get_field_idx<Tscal>("epsilon") : 0;
-    const u32 ideltav_interf = (has_deltav_field) ? ghost_layout.get_field_idx<Tvec>("deltav") : 0;
-    const u32 is_j_interf    = (has_s_j_field) ? ghost_layout.get_field_idx<Tscal>("s_j") : 0;
+    const u32 is_j_interf = (has_s_j_field) ? ghost_layout.get_field_idx<Tscal>("s_j") : 0;
+    const u32 idelta_v_interf
+        = (has_evolved_delta_v) ? ghost_layout.get_field_idx<Tvec>("delta_v") : 0;
 
     const u32 ieta_o_interf  = (has_eta_field) ? ghost_layout.get_field_idx<Tscal>("eta_o") : 0;
     const u32 ieta_h_interf  = (has_eta_field) ? ghost_layout.get_field_idx<Tscal>("eta_h") : 0;
@@ -2606,19 +2568,14 @@ void shammodels::sph::Solver<Tvec, Kern>::communicate_merge_ghosts_fields() {
                     buf_idx, cnt, pdat.get_field<Tvec>(icurlB_interf));
             }
 
-            if (has_epsilon_field) {
-                sender_patch.get_field<Tscal>(iepsilon).append_subset_to(
-                    buf_idx, cnt, pdat.get_field<Tscal>(iepsilon_interf));
-            }
-
-            if (has_deltav_field) {
-                sender_patch.get_field<Tvec>(ideltav).append_subset_to(
-                    buf_idx, cnt, pdat.get_field<Tvec>(ideltav_interf));
-            }
-
             if (has_s_j_field) {
                 sender_patch.get_field<Tscal>(is_j).append_subset_to(
                     buf_idx, cnt, pdat.get_field<Tscal>(is_j_interf));
+            }
+
+            if (has_evolved_delta_v) {
+                sender_patch.get_field<Tvec>(idelta_v).append_subset_to(
+                    buf_idx, cnt, pdat.get_field<Tvec>(idelta_v_interf));
             }
 
             if (has_eta_field) {
@@ -2696,17 +2653,13 @@ void shammodels::sph::Solver<Tvec, Kern>::communicate_merge_ghosts_fields() {
                     pdat_new.get_field<Tvec>(icurlB_interf).insert(pdat.get_field<Tvec>(icurlB));
                 }
 
-                if (has_epsilon_field) {
-                    pdat_new.get_field<Tscal>(iepsilon_interf)
-                        .insert(pdat.get_field<Tscal>(iepsilon));
-                }
-
-                if (has_deltav_field) {
-                    pdat_new.get_field<Tvec>(ideltav_interf).insert(pdat.get_field<Tvec>(ideltav));
-                }
-
                 if (has_s_j_field) {
                     pdat_new.get_field<Tscal>(is_j_interf).insert(pdat.get_field<Tscal>(is_j));
+                }
+
+                if (has_evolved_delta_v) {
+                    pdat_new.get_field<Tvec>(idelta_v_interf)
+                        .insert(pdat.get_field<Tvec>(idelta_v));
                 }
 
                 if (has_eta_field) {
@@ -2827,11 +2780,10 @@ void shammodels::sph::Solver<Tvec, Kern>::prepare_corrector() {
     shamrock::SchedulerUtility utility(scheduler());
     PatchDataLayerLayout &pdl = scheduler().pdl_old();
 
-    bool has_b_field       = solver_config.has_field_b_on_rho();
-    bool has_psi_field     = solver_config.has_field_psi_on_ch();
-    bool has_epsilon_field = solver_config.dust_config.has_epsilon_field();
-    bool has_deltav_field  = solver_config.dust_config.has_deltav_field();
-    bool has_s_j_field     = solver_config.dust_config.has_s_j_field();
+    bool has_b_field         = solver_config.has_field_b_on_rho();
+    bool has_psi_field       = solver_config.has_field_psi_on_ch();
+    bool has_s_j_field       = solver_config.dust_config.has_s_j_field();
+    bool has_evolved_delta_v = solver_config.dust_config.has_evolved_delta_v();
 
     const u32 iduint      = pdl.get_field_idx<Tscal>("duint");
     const u32 iaxyz       = pdl.get_field_idx<Tvec>("axyz");
@@ -2848,17 +2800,13 @@ void shammodels::sph::Solver<Tvec, Kern>::prepare_corrector() {
     if (has_psi_field) {
         storage.old_dpsi_on_ch.set(utility.save_field<Tscal>(idpsi_on_ch, "dpsi/ch_old"));
     }
-    if (has_epsilon_field) {
-        storage.old_dtepsilon.set(
-            utility.save_field<Tscal>(pdl.get_field_idx<Tscal>("dtepsilon"), "dtepsilon_old"));
-    }
-    if (has_deltav_field) {
-        storage.old_dtdeltav.set(
-            utility.save_field<Tvec>(pdl.get_field_idx<Tvec>("dtdeltav"), "dtdeltav_old"));
-    }
     if (has_s_j_field) {
         storage.old_ds_j_dt.set(
             utility.save_field<Tscal>(pdl.get_field_idx<Tscal>("ds_j_dt"), "ds_j_dt_old"));
+    }
+    if (has_evolved_delta_v) {
+        storage.old_ddelta_v_dt.set(
+            utility.save_field<Tvec>(pdl.get_field_idx<Tvec>("ddelta_v_dt"), "ddelta_v_dt_old"));
     }
 }
 
@@ -2961,9 +2909,10 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
 
         using DustConfig = typename Config::DustConfig;
 
-        using None                  = typename DustConfig::None;
-        using ConstantStoppingTimes = typename DustConfig::ConstantStoppingTimes;
-        using EpsteinDrag           = typename DustConfig::EpsteinDrag;
+        using None                     = typename DustConfig::None;
+        using ConstantStoppingTimes    = typename DustConfig::ConstantStoppingTimes;
+        using EpsteinDrag              = typename DustConfig::EpsteinDrag;
+        using ConstantDragCoefficients = typename DustConfig::ConstantDragCoefficients;
 
         shamrock::patch::PatchDataLayerLayout &ghost_layout
             = shambase::get_check_ref(storage.ghost_layout.get());
@@ -3041,6 +2990,23 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
                     t_j_field);
             }
             node_set_tj->evaluate();
+        } else if (
+            ConstantDragCoefficients *cfg_drag
+            = std::get_if<ConstantDragCoefficients>(&cfg.dust_drag_mode)) {
+
+            std::shared_ptr<shamrock::solvergraph::IDataEdge<std::vector<Tscal>>> input_K_j
+                = shamrock::solvergraph::IDataEdge<std::vector<Tscal>>::make_shared("", "");
+            input_K_j->data = cfg_drag->drag_coefficients;
+
+            std::shared_ptr<modules::SetDustStoppingTimeDragCoefficient<Tvec, Kern>> node_set_tj
+                = std::make_shared<modules::SetDustStoppingTimeDragCoefficient<Tvec, Kern>>(ndust);
+            {
+                node_set_tj->set_edges(
+                    gpart_mass, input_K_j, part_counts_with_ghost, hpart_refs, t_j_field);
+            }
+            node_set_tj->evaluate();
+        } else {
+            shambase::throw_unimplemented("unknown dust drag mode");
         }
 
         if (cfg.ballabio_ts_limiter) {
@@ -3054,59 +3020,63 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
         }
 
         // delta v computation (for CFL or other uses e.g. COALA)
-        auto &pressure_field = storage.pressure;
-        auto &xyz_refs       = storage.positions_with_ghosts;
+        // the full one-fluid mode evolves delta_v instead, so it must not be overwritten here
+        if (!cfg.has_evolved_delta_v()) {
+            auto &pressure_field = storage.pressure;
+            auto &xyz_refs       = storage.positions_with_ghosts;
 
-        std::shared_ptr<shamrock::solvergraph::FieldRefs<Tscal>> omega_refs
-            = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("omega", "omega");
-        {
-            u32 iomega_interf = ghost_layout.get_field_idx<Tscal>("omega");
-            shambase::get_check_ref(omega_refs)
-                .set_refs(mpdats.map<std::reference_wrapper<PatchDataField<Tscal>>>(
-                    [iomega_interf](u64 id, shamrock::patch::PatchDataLayer &mpdat) {
-                        return std::ref(mpdat.get_field<Tscal>(iomega_interf));
-                    }));
+            std::shared_ptr<shamrock::solvergraph::FieldRefs<Tscal>> omega_refs
+                = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("omega", "omega");
+            {
+                u32 iomega_interf = ghost_layout.get_field_idx<Tscal>("omega");
+                shambase::get_check_ref(omega_refs)
+                    .set_refs(mpdats.map<std::reference_wrapper<PatchDataField<Tscal>>>(
+                        [iomega_interf](u64 id, shamrock::patch::PatchDataLayer &mpdat) {
+                            return std::ref(mpdat.get_field<Tscal>(iomega_interf));
+                        }));
+            }
+
+            std::shared_ptr<shamrock::solvergraph::FieldRefs<Tscal>> s_j_refs
+                = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("s_j", "s_j");
+            {
+                u32 is_j_interf = ghost_layout.get_field_idx<Tscal>("s_j");
+                shambase::get_check_ref(s_j_refs).set_refs(
+                    mpdats.map<std::reference_wrapper<PatchDataField<Tscal>>>(
+                        [is_j_interf](u64 id, shamrock::patch::PatchDataLayer &mpdat) {
+                            return std::ref(mpdat.get_field<Tscal>(is_j_interf));
+                        }));
+            }
+
+            std::shared_ptr<shamrock::solvergraph::Field<Tvec>> grad_P_on_rho
+                = std::make_shared<shamrock::solvergraph::Field<Tvec>>(
+                    1, "grad P/rho", "grad P/rho");
+
+            u32 idelta_v = pdl.get_field_idx<Tvec>("delta_v");
+
+            std::shared_ptr<shamrock::solvergraph::FieldRefs<Tvec>> delta_v
+                = std::make_shared<shamrock::solvergraph::FieldRefs<Tvec>>("Delta v", "Delta v");
+            map_field_refs(scheduler(), idelta_v, *delta_v);
+
+            auto press_grad_node = std::make_shared<modules::NodeComputePressureGrad<Tvec, Kern>>();
+            auto delta_v_node    = std::make_shared<modules::MonoFluidTVADeltav<Tvec, Kern>>(ndust);
+
+            press_grad_node->set_edges(
+                gpart_mass,
+                part_counts,
+                part_counts_with_ghost,
+                xyz_refs,
+                hpart_refs,
+                omega_refs,
+                pressure_field,
+                storage.neigh_cache,
+                grad_P_on_rho);
+
+            delta_v_node->set_edges(
+                gpart_mass, part_counts, hpart_refs, grad_P_on_rho, s_j_refs, t_j_field, delta_v);
+
+            press_grad_node->evaluate();
+            delta_v_node->evaluate();
         }
-
-        std::shared_ptr<shamrock::solvergraph::FieldRefs<Tscal>> s_j_refs
-            = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("s_j", "s_j");
-        {
-            u32 is_j_interf = ghost_layout.get_field_idx<Tscal>("s_j");
-            shambase::get_check_ref(s_j_refs).set_refs(
-                mpdats.map<std::reference_wrapper<PatchDataField<Tscal>>>(
-                    [is_j_interf](u64 id, shamrock::patch::PatchDataLayer &mpdat) {
-                        return std::ref(mpdat.get_field<Tscal>(is_j_interf));
-                    }));
-        }
-
-        std::shared_ptr<shamrock::solvergraph::Field<Tvec>> grad_P_on_rho
-            = std::make_shared<shamrock::solvergraph::Field<Tvec>>(1, "grad P/rho", "grad P/rho");
-
-        u32 idelta_v = pdl.get_field_idx<Tvec>("delta_v");
-
-        std::shared_ptr<shamrock::solvergraph::FieldRefs<Tvec>> delta_v
-            = std::make_shared<shamrock::solvergraph::FieldRefs<Tvec>>("Delta v", "Delta v");
-        map_field_refs(scheduler(), idelta_v, *delta_v);
-
-        auto press_grad_node = std::make_shared<modules::NodeComputePressureGrad<Tvec, Kern>>();
-        auto delta_v_node    = std::make_shared<modules::MonoFluidTVADeltav<Tvec, Kern>>(ndust);
-
-        press_grad_node->set_edges(
-            gpart_mass,
-            part_counts,
-            part_counts_with_ghost,
-            xyz_refs,
-            hpart_refs,
-            omega_refs,
-            pressure_field,
-            storage.neigh_cache,
-            grad_P_on_rho);
-
-        delta_v_node->set_edges(
-            gpart_mass, part_counts, hpart_refs, grad_P_on_rho, s_j_refs, t_j_field, delta_v);
-
-        press_grad_node->evaluate();
-        delta_v_node->evaluate();
     }
 
     modules::UpdateDerivs<Tvec, Kern> derivs(context, solver_config, storage);
@@ -3802,32 +3772,29 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
     using namespace shamrock;
     using namespace shamrock::patch;
 
-    bool has_b_field       = solver_config.has_field_b_on_rho();
-    bool has_psi_field     = solver_config.has_field_psi_on_ch();
-    bool has_epsilon_field = solver_config.dust_config.has_epsilon_field();
-    bool has_deltav_field  = solver_config.dust_config.has_deltav_field();
-    bool has_s_j_field     = solver_config.dust_config.has_s_j_field();
+    bool has_b_field         = solver_config.has_field_b_on_rho();
+    bool has_psi_field       = solver_config.has_field_psi_on_ch();
+    bool has_s_j_field       = solver_config.dust_config.has_s_j_field();
+    bool has_evolved_delta_v = solver_config.dust_config.has_evolved_delta_v();
 
     bool do_nimhd = solver_config.do_nimhd();
 
     PatchDataLayerLayout &pdl = scheduler().pdl_old();
 
-    const u32 ixyz        = pdl.get_field_idx<Tvec>("xyz");
-    const u32 ivxyz       = pdl.get_field_idx<Tvec>("vxyz");
-    const u32 iaxyz       = pdl.get_field_idx<Tvec>("axyz");
-    const u32 iuint       = pdl.get_field_idx<Tscal>("uint");
-    const u32 iduint      = pdl.get_field_idx<Tscal>("duint");
-    const u32 ihpart      = pdl.get_field_idx<Tscal>("hpart");
-    const u32 iB_on_rho   = (has_b_field) ? pdl.get_field_idx<Tvec>("B/rho") : 0;
-    const u32 idB_on_rho  = (has_b_field) ? pdl.get_field_idx<Tvec>("dB/rho") : 0;
-    const u32 ipsi_on_ch  = (has_psi_field) ? pdl.get_field_idx<Tscal>("psi/ch") : 0;
-    const u32 idpsi_on_ch = (has_psi_field) ? pdl.get_field_idx<Tscal>("dpsi/ch") : 0;
-    const u32 iepsilon    = (has_epsilon_field) ? pdl.get_field_idx<Tscal>("epsilon") : 0;
-    const u32 idtepsilon  = (has_epsilon_field) ? pdl.get_field_idx<Tscal>("dtepsilon") : 0;
-    const u32 is_j        = (has_s_j_field) ? pdl.get_field_idx<Tscal>("s_j") : 0;
-    const u32 ids_j_dt    = (has_s_j_field) ? pdl.get_field_idx<Tscal>("ds_j_dt") : 0;
-    const u32 ideltav     = (has_deltav_field) ? pdl.get_field_idx<Tvec>("deltav") : 0;
-    const u32 idtdeltav   = (has_deltav_field) ? pdl.get_field_idx<Tvec>("dtdeltav") : 0;
+    const u32 ixyz         = pdl.get_field_idx<Tvec>("xyz");
+    const u32 ivxyz        = pdl.get_field_idx<Tvec>("vxyz");
+    const u32 iaxyz        = pdl.get_field_idx<Tvec>("axyz");
+    const u32 iuint        = pdl.get_field_idx<Tscal>("uint");
+    const u32 iduint       = pdl.get_field_idx<Tscal>("duint");
+    const u32 ihpart       = pdl.get_field_idx<Tscal>("hpart");
+    const u32 iB_on_rho    = (has_b_field) ? pdl.get_field_idx<Tvec>("B/rho") : 0;
+    const u32 idB_on_rho   = (has_b_field) ? pdl.get_field_idx<Tvec>("dB/rho") : 0;
+    const u32 ipsi_on_ch   = (has_psi_field) ? pdl.get_field_idx<Tscal>("psi/ch") : 0;
+    const u32 idpsi_on_ch  = (has_psi_field) ? pdl.get_field_idx<Tscal>("dpsi/ch") : 0;
+    const u32 is_j         = (has_s_j_field) ? pdl.get_field_idx<Tscal>("s_j") : 0;
+    const u32 ids_j_dt     = (has_s_j_field) ? pdl.get_field_idx<Tscal>("ds_j_dt") : 0;
+    const u32 idelta_v     = (has_evolved_delta_v) ? pdl.get_field_idx<Tvec>("delta_v") : 0;
+    const u32 iddelta_v_dt = (has_evolved_delta_v) ? pdl.get_field_idx<Tvec>("ddelta_v_dt") : 0;
 
     shamrock::SchedulerUtility utility(scheduler());
 
@@ -4337,25 +4304,11 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                 ipsi_on_ch, idpsi_on_ch, storage.old_dpsi_on_ch.get(), POC_epsilon_POC_sq, dt / 2);
         }
 
-        if (solver_config.dust_config.has_epsilon_field()) {
-            ComputeField<Tscal> epsilon_epsilon_sq
-                = utility.make_compute_field<Tscal>("epsilon epsilon^2", 1);
-            utility.fields_leapfrog_corrector<Tscal>(
-                iepsilon, idtepsilon, storage.old_dtepsilon.get(), epsilon_epsilon_sq, dt / 2);
-        }
-
-        if (solver_config.dust_config.has_deltav_field()) {
-            ComputeField<Tscal> epsilon_deltav_sq
-                = utility.make_compute_field<Tscal>("deltav deltav^2", 1);
-            utility.fields_leapfrog_corrector<Tvec>(
-                ideltav, idtdeltav, storage.old_dtdeltav.get(), epsilon_deltav_sq, dt / 2);
-        }
-
         if (solver_config.dust_config.has_s_j_field()) {
             ComputeField<Tscal> s_j_s_j_sq = utility.make_compute_field<Tscal>(
                 "s_j s_j^2", solver_config.dust_config.get_dust_nvar());
-            bool ensure_positivity
-                = solver_config.dust_config.get_monofluid_tva().ensure_s_j_positivity;
+            auto &sj_cfg           = solver_config.dust_config.get_monofluid_sj_options();
+            bool ensure_positivity = sj_cfg.ensure_s_j_positivity;
             if (ensure_positivity) {
                 utility.fields_leapfrog_corrector_positive_only<Tscal>(
                     is_j, ids_j_dt, storage.old_ds_j_dt.get(), s_j_s_j_sq, dt / 2);
@@ -4364,15 +4317,14 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                     is_j, ids_j_dt, storage.old_ds_j_dt.get(), s_j_s_j_sq, dt / 2);
             }
 
-            auto &monofluid_tva_cfg = solver_config.dust_config.get_monofluid_tva();
-            if (monofluid_tva_cfg.should_clamp_dust_density()) {
+            if (sj_cfg.should_clamp_dust_density()) {
                 auto hfactd_edge
                     = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("hfactd", "hfactd");
                 hfactd_edge->data = Kernel::hfactd;
 
                 auto clamp_frac_edge = shamrock::solvergraph::IDataEdge<Tscal>::make_shared(
                     "clamp_frac", "clamp_frac");
-                clamp_frac_edge->data = monofluid_tva_cfg.get_clamp_dust_frac();
+                clamp_frac_edge->data = sj_cfg.get_clamp_dust_frac();
 
                 shammodels::sph::modules::NodeMonofluidTVADustDensityClamp<Tvec> density_clamp(
                     solver_config.dust_config.get_dust_nvar());
@@ -4392,6 +4344,13 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
             }
         }
 
+        if (solver_config.dust_config.has_evolved_delta_v()) {
+            ComputeField<Tscal> delta_v_epsilon_sq = utility.make_compute_field<Tscal>(
+                "delta_v epsilon^2", solver_config.dust_config.get_dust_nvar());
+            utility.fields_leapfrog_corrector<Tvec>(
+                idelta_v, iddelta_v_dt, storage.old_ddelta_v_dt.get(), delta_v_epsilon_sq, dt / 2);
+        }
+
         storage.old_axyz.reset();
         storage.old_duint.reset();
         if (solver_config.has_field_b_on_rho()) {
@@ -4401,16 +4360,12 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
             storage.old_dpsi_on_ch.reset();
         }
 
-        if (solver_config.dust_config.has_epsilon_field()) {
-            storage.old_dtepsilon.reset();
-        }
-
-        if (solver_config.dust_config.has_deltav_field()) {
-            storage.old_dtdeltav.reset();
-        }
-
         if (solver_config.dust_config.has_s_j_field()) {
             storage.old_ds_j_dt.reset();
+        }
+
+        if (solver_config.dust_config.has_evolved_delta_v()) {
+            storage.old_ddelta_v_dt.reset();
         }
 
         Tscal rank_veps_v = sycl::sqrt(vepsilon_v_sq.compute_rank_max());
@@ -4849,6 +4804,17 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
             std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> hfactd_edge;
 
             if (solver_config.dust_config.has_s_j_field()) {
+                s_j_refs = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("s_j", "s_j");
+
+                hfactd_edge
+                    = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("hfactd", "hfactd");
+                hfactd_edge->data = Kernel::hfactd;
+
+                map_field_refs(scheduler(), is_j, *s_j_refs);
+            }
+
+            // diffusion CFL of the terminal velocity approximation, TVA only
+            if (solver_config.dust_config.is_monofluid_tva()) {
                 u32 ndust = solver_config.dust_config.get_dust_nvar();
 
                 compute_cfl_dust1_fluid = std::make_shared<ComputeCFLDust1Fluid<Tvec>>(ndust);
@@ -4861,14 +4827,6 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                     = storage.solver_graph
                           .template get_edge_ptr<shamrock::solvergraph::IDataEdge<Tscal>>(
                               "gpart_mass");
-
-                s_j_refs = std::make_shared<shamrock::solvergraph::FieldRefs<Tscal>>("s_j", "s_j");
-
-                hfactd_edge
-                    = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("hfactd", "hfactd");
-                hfactd_edge->data = Kernel::hfactd;
-
-                map_field_refs(scheduler(), is_j, *s_j_refs);
 
                 std::shared_ptr<shamrock::solvergraph::IDataEdge<Tscal>> C_1fluid_edge
                     = shamrock::solvergraph::IDataEdge<Tscal>::make_shared(
@@ -4903,15 +4861,15 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                 const u32 idelta_v = pdl.get_field_idx<Tvec>("delta_v");
                 map_field_refs(scheduler(), idelta_v, *delta_v_refs);
 
-                auto &cfg_monofluid_tva = solver_config.dust_config.get_monofluid_tva();
+                auto &cfg_sj = solver_config.dust_config.get_monofluid_sj_options();
 
                 C_drift_edge
                     = shamrock::solvergraph::IDataEdge<Tscal>::make_shared("C_drift", "C_{drift}");
-                C_drift_edge->data = cfg_monofluid_tva.C_drift * get_cfl_multipler();
+                C_drift_edge->data = cfg_sj.C_drift * get_cfl_multipler();
 
                 cfl_density_threshold_edge = shamrock::solvergraph::IDataEdge<Tscal>::make_shared(
                     "cfl_density_threshold", "cfl_density_threshold");
-                cfl_density_threshold_edge->data = cfg_monofluid_tva.cfl_density_threshold;
+                cfl_density_threshold_edge->data = cfg_sj.cfl_density_threshold;
 
                 auto pmass_edge
                     = storage.solver_graph
@@ -4961,10 +4919,12 @@ shammodels::sph::TimestepLog shammodels::sph::Solver<Tvec, Kern>::evolve_once() 
                 save_cfl_detail("divB_cleaning");
             }
 
-            if (solver_config.dust_config.has_s_j_field()) {
+            if (solver_config.dust_config.is_monofluid_tva()) {
                 compute_cfl_dust1_fluid->evaluate();
                 save_cfl_detail("dust1_fluid");
+            }
 
+            if (solver_config.dust_config.has_s_j_field()) {
                 compute_cfl_dust_drift->evaluate();
                 save_cfl_detail("dust_drift");
             }

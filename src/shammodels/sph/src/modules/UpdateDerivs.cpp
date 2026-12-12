@@ -114,10 +114,30 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs(Tsca
     }
 
     // dt += dust _dt
-    if (cfg_dust.has_s_j_field()) {
+    if (cfg_dust.is_monofluid_tva()) {
         // we can do it separately because the backreaction is done only through the pressure
         update_derivs_dust_monofluid_tva_Sj(cfg_dust, dt_hydro);
+    } else if (cfg_dust.is_monofluid_complete()) {
+        update_derivs_dust_monofluid_complete(cfg_dust, dt_hydro);
     }
+}
+
+template<class Tvec, template<class> class SPHKernel>
+void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_dust_monofluid_complete(
+    DustConfig cfg, Tscal dt_hydro) {
+    StackEntry stack_loc{};
+
+    using namespace shamrock::patch;
+
+    PatchDataLayerLayout &pdl = scheduler().pdl_old();
+
+    const u32 ids_j_dt     = pdl.get_field_idx<Tscal>("ds_j_dt");
+    const u32 iddelta_v_dt = pdl.get_field_idx<Tvec>("ddelta_v_dt");
+
+    scheduler().for_each_patchdata_nonempty([&](const Patch p, PatchDataLayer &pdat) {
+        pdat.get_field<Tscal>(ids_j_dt).override(Tscal{0});
+        pdat.get_field<Tvec>(iddelta_v_dt).override(Tvec{0, 0, 0});
+    });
 }
 
 template<class Tvec, template<class> class SPHKernel>

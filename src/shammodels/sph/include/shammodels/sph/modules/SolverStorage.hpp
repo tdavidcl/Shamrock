@@ -115,8 +115,7 @@ namespace shammodels::sph {
         std::shared_ptr<shamrock::solvergraph::Field<Tvec>> MagCurrentJ;
         std::shared_ptr<shamrock::solvergraph::ExchangeGhostField<Tvec>> exchange_gz_J;
 
-        Component<shamrock::ComputeField<Tscal>> old_dtepsilon;
-        Component<shamrock::ComputeField<Tvec>> old_dtdeltav;
+        Component<shamrock::ComputeField<Tvec>> old_ddelta_v_dt;
         Component<shamrock::ComputeField<Tscal>> old_ds_j_dt;
 
         struct Timings {

@@ -132,20 +132,19 @@ namespace shammodels::sph {
 
         struct None {};
 
-        struct MonofluidTVA {
-            u32 ndust;
-            bool pure_diffusion_mode = false;
-
-            Tscal C_1_fluid             = 0.1;
+        /**
+         * @brief Options shared by every one-fluid mode that evolves s_j = sqrt(rho epsilon_j)
+         *
+         * Both MonofluidTVA and MonofluidComplete use the same dust variable, so the positivity
+         * machinery, the dust density clamp and the drift CFL are shared between them.
+         */
+        struct MonofluidSjOptions {
             Tscal C_drift               = 1.0;
             Tscal cfl_density_threshold = shambase::get_epsilon<Tscal>();
 
             bool ensure_s_j_positivity = true;
 
             bool smooth_s_positivity_limiter = false;
-
-            // use the corrected q_AV from Hutchison 2018 & Price Laibe 15
-            bool dust_corrected_av = false;
 
             // Fraction of rho(h) that the dust density (per-species and summed) is clamped to.
             // The clamp runs only when this is set.
@@ -166,7 +165,25 @@ namespace shammodels::sph {
             bool pair_gate_s_positivity_limiter = false;
         };
 
-        struct MonofluidComplete {
+        /// One-fluid dust in the terminal velocity approximation (delta_v diagnosed from grad P)
+        struct MonofluidTVA : MonofluidSjOptions {
+            u32 ndust;
+            bool pure_diffusion_mode = false;
+
+            Tscal C_1_fluid = 0.1;
+
+            // use the corrected q_AV from Hutchison 2018 & Price Laibe 15
+            bool dust_corrected_av = false;
+        };
+
+        /**
+         * @brief Full one-fluid dust (Hutchison et al. 2026, arXiv 2606.10676)
+         *
+         * Same layout as MonofluidTVA (s_j = sqrt(rho epsilon_j), u per unit total mass), but the
+         * per species differential velocity delta_v_j = v_dj - v_g is evolved instead of being
+         * diagnosed from the pressure gradient.
+         */
+        struct MonofluidComplete : MonofluidSjOptions {
             u32 ndust;
         };
 
@@ -187,19 +204,37 @@ namespace shammodels::sph {
             bool dust_corrected_av               = false,
             std::optional<Tscal> clamp_dust_frac = std::nullopt,
             bool pair_gate_s_positivity_limiter  = false) {
-            current_mode = MonofluidTVA{
-                nvar,
-                pure_diffusion_mode,
-                C_1_fluid,
-                C_drift,
-                cfl_density_threshold,
-                ensure_s_j_positivity,
-                smooth_s_positivity_limiter,
-                dust_corrected_av,
-                clamp_dust_frac,
-                pair_gate_s_positivity_limiter};
+            MonofluidTVA cfg{};
+            cfg.ndust                          = nvar;
+            cfg.pure_diffusion_mode            = pure_diffusion_mode;
+            cfg.C_1_fluid                      = C_1_fluid;
+            cfg.C_drift                        = C_drift;
+            cfg.cfl_density_threshold          = cfl_density_threshold;
+            cfg.ensure_s_j_positivity          = ensure_s_j_positivity;
+            cfg.smooth_s_positivity_limiter    = smooth_s_positivity_limiter;
+            cfg.dust_corrected_av              = dust_corrected_av;
+            cfg.clamp_dust_frac                = clamp_dust_frac;
+            cfg.pair_gate_s_positivity_limiter = pair_gate_s_positivity_limiter;
+            current_mode                       = cfg;
         }
-        inline void set_monofluid_complete(u32 nvar) { current_mode = MonofluidComplete{nvar}; }
+        inline void set_monofluid_complete(
+            u32 nvar,
+            Tscal C_drift                        = 1.0,
+            Tscal cfl_density_threshold          = shambase::get_epsilon<Tscal>(),
+            bool ensure_s_j_positivity           = true,
+            bool smooth_s_positivity_limiter     = false,
+            std::optional<Tscal> clamp_dust_frac = std::nullopt,
+            bool pair_gate_s_positivity_limiter  = false) {
+            MonofluidComplete cfg{};
+            cfg.ndust                          = nvar;
+            cfg.C_drift                        = C_drift;
+            cfg.cfl_density_threshold          = cfl_density_threshold;
+            cfg.ensure_s_j_positivity          = ensure_s_j_positivity;
+            cfg.smooth_s_positivity_limiter    = smooth_s_positivity_limiter;
+            cfg.clamp_dust_frac                = clamp_dust_frac;
+            cfg.pair_gate_s_positivity_limiter = pair_gate_s_positivity_limiter;
+            current_mode                       = cfg;
+        }
 
         inline bool is_none() { return std::holds_alternative<None>(current_mode); }
         inline bool is_monofluid_tva() { return bool(std::get_if<MonofluidTVA>(&current_mode)); }
@@ -209,6 +244,21 @@ namespace shammodels::sph {
 
         inline MonofluidTVA &get_monofluid_tva() {
             return shambase::get_check_ref(std::get_if<MonofluidTVA>(&current_mode));
+        }
+
+        inline MonofluidComplete &get_monofluid_complete() {
+            return shambase::get_check_ref(std::get_if<MonofluidComplete>(&current_mode));
+        }
+
+        /// Options shared by the modes evolving s_j (throws if has_s_j_field() is false)
+        inline MonofluidSjOptions &get_monofluid_sj_options() {
+            if (MonofluidTVA *cfg = std::get_if<MonofluidTVA>(&current_mode)) {
+                return *cfg;
+            } else if (MonofluidComplete *cfg = std::get_if<MonofluidComplete>(&current_mode)) {
+                return *cfg;
+            }
+            throw shambase::make_except_with_loc<std::invalid_argument>(
+                "the current dust mode does not evolve s_j, no s_j options to query");
         }
 
         inline void mode_to_json(nlohmann::json &j) const {
@@ -229,7 +279,15 @@ namespace shammodels::sph {
                        {"pair_gate_s_positivity_limiter", cfg->pair_gate_s_positivity_limiter}};
             } else if (
                 const MonofluidComplete *cfg = std::get_if<MonofluidComplete>(&current_mode)) {
-                j = {{"type", "monofluid_complete"}, {"ndust", cfg->ndust}};
+                j
+                    = {{"type", "monofluid_complete"},
+                       {"ndust", cfg->ndust},
+                       {"C_drift", cfg->C_drift},
+                       {"cfl_density_threshold", cfg->cfl_density_threshold},
+                       {"ensure_s_j_positivity", cfg->ensure_s_j_positivity},
+                       {"smooth_s_positivity_limiter", cfg->smooth_s_positivity_limiter},
+                       {"clamp_dust_frac", cfg->clamp_dust_frac},
+                       {"pair_gate_s_positivity_limiter", cfg->pair_gate_s_positivity_limiter}};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -252,29 +310,31 @@ namespace shammodels::sph {
                     j.value("clamp_dust_frac", std::optional<Tscal>{}),
                     j.value("pair_gate_s_positivity_limiter", false));
             } else if (type == "monofluid_complete") {
-                set_monofluid_complete(j.at("ndust").get<u32>());
+                // older dumps only stored ndust, use the defaults for the rest
+                set_monofluid_complete(
+                    j.at("ndust").get<u32>(),
+                    j.value("C_drift", Tscal{1.0}),
+                    j.value("cfl_density_threshold", shambase::get_epsilon<Tscal>()),
+                    j.value("ensure_s_j_positivity", true),
+                    j.value("smooth_s_positivity_limiter", false),
+                    j.value("clamp_dust_frac", std::optional<Tscal>{}),
+                    j.value("pair_gate_s_positivity_limiter", false));
             } else {
                 shambase::throw_unimplemented();
             }
         }
 
-        inline bool has_s_j_field() {
-            return is_monofluid_tva(); // S_j = sqrt(\rho \epsilon_j)
-        }
+        /// s_j = sqrt(rho epsilon_j) is the evolved dust variable of both one-fluid modes
+        inline bool has_s_j_field() { return is_monofluid_tva() || is_monofluid_complete(); }
+
+        /// delta_v_j is evolved (full one-fluid) rather than diagnosed from grad P (TVA)
+        inline bool has_evolved_delta_v() { return is_monofluid_complete(); }
 
         inline bool should_use_dust_av() {
             if (!is_monofluid_tva()) {
                 return false;
             }
             return get_monofluid_tva().dust_corrected_av;
-        }
-
-        inline bool has_epsilon_field() {
-            return bool(std::get_if<MonofluidComplete>(&current_mode));
-        }
-
-        inline bool has_deltav_field() {
-            return bool(std::get_if<MonofluidComplete>(&current_mode));
         }
 
         inline u32 get_dust_nvar() {
@@ -303,7 +363,18 @@ namespace shammodels::sph {
             std::vector<Tscal> grains_densities;
         };
 
-        std::variant<None, ConstantStoppingTimes, EpsteinDrag> dust_drag_mode = None{};
+        /**
+         * @brief Constant drag coefficients K_j, the stopping times being t_j = rho / K_j
+         *
+         * rho is the total (gas + dust) density of the particle. This is the parametrisation used
+         * by the tests of Hutchison et al. 2026 (arXiv 2606.10676).
+         */
+        struct ConstantDragCoefficients {
+            std::vector<Tscal> drag_coefficients;
+        };
+
+        std::variant<None, ConstantStoppingTimes, EpsteinDrag, ConstantDragCoefficients>
+            dust_drag_mode = None{};
 
         bool ballabio_ts_limiter = false;
 
@@ -320,6 +391,12 @@ namespace shammodels::sph {
                        {"gamma", cfg->gamma},
                        {"grains_sizes", cfg->grains_sizes},
                        {"grains_densities", cfg->grains_densities}};
+            } else if (
+                const ConstantDragCoefficients *cfg
+                = std::get_if<ConstantDragCoefficients>(&dust_drag_mode)) {
+                j
+                    = {{"type", "constant_drag_coefficients"},
+                       {"drag_coefficients", cfg->drag_coefficients}};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -336,6 +413,9 @@ namespace shammodels::sph {
                     j.at("gamma").get<Tscal>(),
                     j.at("grains_sizes").get<std::vector<Tscal>>(),
                     j.at("grains_densities").get<std::vector<Tscal>>()};
+            } else if (j.at("type").get<std::string>() == "constant_drag_coefficients") {
+                dust_drag_mode
+                    = ConstantDragCoefficients{j.at("drag_coefficients").get<std::vector<Tscal>>()};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -344,6 +424,10 @@ namespace shammodels::sph {
         inline void set_drag_constant(ConstantStoppingTimes in) { dust_drag_mode = std::move(in); }
 
         inline void set_drag_epstein(EpsteinDrag in) { dust_drag_mode = std::move(in); }
+
+        inline void set_drag_coefficients(ConstantDragCoefficients in) {
+            dust_drag_mode = std::move(in);
+        }
 
         std::variant<None, DustEvolCoalaCoag<Tscal>> dust_evol_config = None{};
 
@@ -418,7 +502,33 @@ namespace shammodels::sph {
                         throw shambase::make_except_with_loc<std::invalid_argument>(
                             "grains_sizes size does not match the number of dust bins");
                     }
+                } else if (
+                    ConstantDragCoefficients *cfg
+                    = std::get_if<ConstantDragCoefficients>(&dust_drag_mode)) {
+                    if (get_dust_nvar() != cfg->drag_coefficients.size()) {
+                        throw shambase::make_except_with_loc<std::invalid_argument>(
+                            "drag_coefficients size does not match the number of dust bins");
+                    }
+                    for (Tscal K : cfg->drag_coefficients) {
+                        if (!(K > 0)) {
+                            throw shambase::make_except_with_loc<std::invalid_argument>(
+                                "drag coefficients must be positive");
+                        }
+                    }
                 }
+            }
+
+            if (is_monofluid_complete()) {
+                if (!std::holds_alternative<None>(dust_evol_config)) {
+                    throw shambase::make_except_with_loc<std::invalid_argument>(
+                        "dust evolution (COALA) is not supported yet with the full one-fluid "
+                        "dust mode");
+                }
+                ON_RANK_0(
+                    logger::warn_ln(
+                        "SPH::config",
+                        "the full one-fluid dust mode only has its data layout for now: s_j and "
+                        "delta_v are not evolved (their time derivatives are set to zero)"));
             }
 
             if (!std::holds_alternative<None>(dust_evol_config) && is_not_none) {

@@ -384,14 +384,55 @@ namespace shammodels::sph::pybindings {
             py::arg("pair_gate_s_positivity_limiter") = false);
         config_cls.def(
             "set_dust_mode_monofluid_complete",
-            [](TConfig &self, u32 ndust) {
-                self.dust_config.set_monofluid_complete(ndust);
+            [](TConfig &self,
+               u32 ndust,
+               Tscal C_drift,
+               Tscal cfl_density_threshold,
+               bool ensure_s_j_positivity,
+               bool smooth_s_positivity_limiter,
+               std::optional<Tscal> clamp_dust_frac,
+               bool pair_gate_s_positivity_limiter) {
+                self.dust_config.set_monofluid_complete(
+                    ndust,
+                    C_drift,
+                    cfl_density_threshold,
+                    ensure_s_j_positivity,
+                    smooth_s_positivity_limiter,
+                    clamp_dust_frac,
+                    pair_gate_s_positivity_limiter);
             },
             py::kw_only(),
-            py::arg("ndust"));
+            py::arg("ndust"),
+            py::arg("C_drift")                        = 1.0,
+            py::arg("cfl_density_threshold")          = shambase::get_epsilon<Tscal>(),
+            py::arg("ensure_s_j_positivity")          = true,
+            py::arg("smooth_s_positivity_limiter")    = false,
+            py::arg("clamp_dust_frac")                = std::nullopt,
+            py::arg("pair_gate_s_positivity_limiter") = false,
+            R"pbdoc(
+    Full one-fluid multi-species dust (Hutchison et al. 2026, arXiv 2606.10676).
+
+    Uses the same fields as the TVA mode: ``s_j = sqrt(rho epsilon_j)`` and ``delta_v``
+    (``delta_v_j = v_dj - v_g``, evolved here instead of diagnosed), with ``uint`` the specific
+    internal energy per unit total mass. The s_j options have the same meaning as in
+    ``set_dust_mode_monofluid_tva``.
+
+    Work in progress: the dust time derivatives are not implemented yet and are set to zero.
+)pbdoc");
         config_cls.def("set_dust_drag_constant", [](TConfig &self, std::vector<Tscal> ts) {
             self.dust_config.set_drag_constant({.stopping_times = std::move(ts)});
         });
+        config_cls.def(
+            "set_dust_drag_coefficients",
+            [](TConfig &self, std::vector<Tscal> drag_coefficients) {
+                self.dust_config.set_drag_coefficients(
+                    {.drag_coefficients = std::move(drag_coefficients)});
+            },
+            py::arg("drag_coefficients"),
+            R"pbdoc(
+    Constant drag coefficients K_j, one per dust species. The stopping times are
+    ``t_j = rho / K_j``, with ``rho`` the total (gas + dust) density of the particle.
+)pbdoc");
         config_cls.def(
             "set_dust_drag_epstein",
             [](TConfig &self,
