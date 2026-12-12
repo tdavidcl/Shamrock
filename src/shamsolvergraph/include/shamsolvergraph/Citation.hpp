@@ -75,9 +75,21 @@ namespace shamrock::solvergraph {
             }
             return ret;
         }
+
+        /**
+         * @brief The cited entries of `doc/shamrock.bib`, as a LaTeX compatible `.bib` file
+         *
+         * The Shamrock paper comes first (even when not cited), then each cited entry once,
+         * sorted by key. Above each entry, `%` comment lines list the nodes citing it and why.
+         * Defined in bibtex.cpp.
+         *
+         * @throws std::invalid_argument if a cited key is not an entry of `doc/shamrock.bib`
+         */
+        std::string get_bibtex() const;
     };
 
-    /// Key of the Shamrock code paper, always cited by the models' `get_bibliography()`
+    /// Key of the Shamrock code paper, always cited by the models' `get_bibliography()` and
+    /// always first in CitationUses::get_bibtex()
     inline constexpr const char *shamrock_paper_key = "DavidCleris.et.al2025";
 
 } // namespace shamrock::solvergraph

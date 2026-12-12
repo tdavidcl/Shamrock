@@ -175,7 +175,18 @@ ON_PYTHON_INIT {
                 }
                 return ret;
             },
-            "dict: citation key -> list of (node label, note)");
+            "dict: citation key -> list of (node label, note)")
+        .def("get_bibtex", &CitationUses::get_bibtex, R"==(
+    The cited papers as a LaTeX compatible ``.bib`` file (a string): the Shamrock paper first,
+    then each cited entry once, sorted by key, with the citing nodes as ``%`` comments.
+
+    Example:
+
+    .. code-block:: python
+
+        with open("refs.bib", "w") as f:
+            f.write(model.get_bibliography().get_bibtex())
+)==");
 
     register_field<f64>(root_module, "Field_f64");
     register_field<f64_3>(root_module, "Field_f64_3");
