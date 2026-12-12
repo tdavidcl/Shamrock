@@ -132,19 +132,20 @@ namespace shammodels::sph {
 
         struct None {};
 
-        /**
-         * @brief Options shared by every one-fluid mode that evolves s_j = sqrt(rho epsilon_j)
-         *
-         * Both MonofluidTVA and MonofluidComplete use the same dust variable, so the positivity
-         * machinery, the dust density clamp and the drift CFL are shared between them.
-         */
-        struct MonofluidSjOptions {
+        struct MonofluidTVA {
+            u32 ndust;
+            bool pure_diffusion_mode = false;
+
+            Tscal C_1_fluid             = 0.1;
             Tscal C_drift               = 1.0;
             Tscal cfl_density_threshold = shambase::get_epsilon<Tscal>();
 
             bool ensure_s_j_positivity = true;
 
             bool smooth_s_positivity_limiter = false;
+
+            // use the corrected q_AV from Hutchison 2018 & Price Laibe 15
+            bool dust_corrected_av = false;
 
             // Fraction of rho(h) that the dust density (per-species and summed) is clamped to.
             // The clamp runs only when this is set.
@@ -165,25 +166,14 @@ namespace shammodels::sph {
             bool pair_gate_s_positivity_limiter = false;
         };
 
-        /// One-fluid dust in the terminal velocity approximation (delta_v diagnosed from grad P)
-        struct MonofluidTVA : MonofluidSjOptions {
-            u32 ndust;
-            bool pure_diffusion_mode = false;
-
-            Tscal C_1_fluid = 0.1;
-
-            // use the corrected q_AV from Hutchison 2018 & Price Laibe 15
-            bool dust_corrected_av = false;
-        };
-
         /**
          * @brief Full one-fluid dust (Hutchison et al. 2026, arXiv 2606.10676)
          *
          * Same layout as MonofluidTVA (s_j = sqrt(rho epsilon_j), u per unit total mass), but the
          * per species differential velocity delta_v_j = v_dj - v_g is evolved instead of being
-         * diagnosed from the pressure gradient.
+         * diagnosed from the pressure gradient. Options are added as the physics lands.
          */
-        struct MonofluidComplete : MonofluidSjOptions {
+        struct MonofluidComplete {
             u32 ndust;
         };
 
@@ -204,37 +194,19 @@ namespace shammodels::sph {
             bool dust_corrected_av               = false,
             std::optional<Tscal> clamp_dust_frac = std::nullopt,
             bool pair_gate_s_positivity_limiter  = false) {
-            MonofluidTVA cfg{};
-            cfg.ndust                          = nvar;
-            cfg.pure_diffusion_mode            = pure_diffusion_mode;
-            cfg.C_1_fluid                      = C_1_fluid;
-            cfg.C_drift                        = C_drift;
-            cfg.cfl_density_threshold          = cfl_density_threshold;
-            cfg.ensure_s_j_positivity          = ensure_s_j_positivity;
-            cfg.smooth_s_positivity_limiter    = smooth_s_positivity_limiter;
-            cfg.dust_corrected_av              = dust_corrected_av;
-            cfg.clamp_dust_frac                = clamp_dust_frac;
-            cfg.pair_gate_s_positivity_limiter = pair_gate_s_positivity_limiter;
-            current_mode                       = cfg;
+            current_mode = MonofluidTVA{
+                nvar,
+                pure_diffusion_mode,
+                C_1_fluid,
+                C_drift,
+                cfl_density_threshold,
+                ensure_s_j_positivity,
+                smooth_s_positivity_limiter,
+                dust_corrected_av,
+                clamp_dust_frac,
+                pair_gate_s_positivity_limiter};
         }
-        inline void set_monofluid_complete(
-            u32 nvar,
-            Tscal C_drift                        = 1.0,
-            Tscal cfl_density_threshold          = shambase::get_epsilon<Tscal>(),
-            bool ensure_s_j_positivity           = true,
-            bool smooth_s_positivity_limiter     = false,
-            std::optional<Tscal> clamp_dust_frac = std::nullopt,
-            bool pair_gate_s_positivity_limiter  = false) {
-            MonofluidComplete cfg{};
-            cfg.ndust                          = nvar;
-            cfg.C_drift                        = C_drift;
-            cfg.cfl_density_threshold          = cfl_density_threshold;
-            cfg.ensure_s_j_positivity          = ensure_s_j_positivity;
-            cfg.smooth_s_positivity_limiter    = smooth_s_positivity_limiter;
-            cfg.clamp_dust_frac                = clamp_dust_frac;
-            cfg.pair_gate_s_positivity_limiter = pair_gate_s_positivity_limiter;
-            current_mode                       = cfg;
-        }
+        inline void set_monofluid_complete(u32 nvar) { current_mode = MonofluidComplete{nvar}; }
 
         inline bool is_none() { return std::holds_alternative<None>(current_mode); }
         inline bool is_monofluid_tva() { return bool(std::get_if<MonofluidTVA>(&current_mode)); }
@@ -246,19 +218,42 @@ namespace shammodels::sph {
             return shambase::get_check_ref(std::get_if<MonofluidTVA>(&current_mode));
         }
 
-        inline MonofluidComplete &get_monofluid_complete() {
-            return shambase::get_check_ref(std::get_if<MonofluidComplete>(&current_mode));
+        // s_j machinery shared by the one-fluid modes: the TVA options, fixed values for the full
+        // mode until it gets its own options
+
+        /// Use the positivity preserving integration of s_j
+        inline bool s_j_ensure_positivity() {
+            if (is_monofluid_tva()) {
+                return get_monofluid_tva().ensure_s_j_positivity;
+            }
+            return true;
         }
 
-        /// Options shared by the modes evolving s_j (throws if has_s_j_field() is false)
-        inline MonofluidSjOptions &get_monofluid_sj_options() {
-            if (MonofluidTVA *cfg = std::get_if<MonofluidTVA>(&current_mode)) {
-                return *cfg;
-            } else if (MonofluidComplete *cfg = std::get_if<MonofluidComplete>(&current_mode)) {
-                return *cfg;
+        /// Dust density clamp fraction, nullopt if the clamp is off
+        inline std::optional<Tscal> s_j_clamp_dust_frac() {
+            if (is_monofluid_tva()) {
+                auto &cfg = get_monofluid_tva();
+                return cfg.should_clamp_dust_density()
+                           ? std::optional<Tscal>{cfg.get_clamp_dust_frac()}
+                           : std::nullopt;
             }
-            throw shambase::make_except_with_loc<std::invalid_argument>(
-                "the current dust mode does not evolve s_j, no s_j options to query");
+            return std::nullopt;
+        }
+
+        /// Coefficient of the dust drift CFL
+        inline Tscal dust_drift_C() {
+            if (is_monofluid_tva()) {
+                return get_monofluid_tva().C_drift;
+            }
+            return Tscal{1.0};
+        }
+
+        /// Density threshold below which the dust drift CFL is ignored
+        inline Tscal dust_cfl_density_threshold() {
+            if (is_monofluid_tva()) {
+                return get_monofluid_tva().cfl_density_threshold;
+            }
+            return shambase::get_epsilon<Tscal>();
         }
 
         inline void mode_to_json(nlohmann::json &j) const {
@@ -279,15 +274,7 @@ namespace shammodels::sph {
                        {"pair_gate_s_positivity_limiter", cfg->pair_gate_s_positivity_limiter}};
             } else if (
                 const MonofluidComplete *cfg = std::get_if<MonofluidComplete>(&current_mode)) {
-                j
-                    = {{"type", "monofluid_complete"},
-                       {"ndust", cfg->ndust},
-                       {"C_drift", cfg->C_drift},
-                       {"cfl_density_threshold", cfg->cfl_density_threshold},
-                       {"ensure_s_j_positivity", cfg->ensure_s_j_positivity},
-                       {"smooth_s_positivity_limiter", cfg->smooth_s_positivity_limiter},
-                       {"clamp_dust_frac", cfg->clamp_dust_frac},
-                       {"pair_gate_s_positivity_limiter", cfg->pair_gate_s_positivity_limiter}};
+                j = {{"type", "monofluid_complete"}, {"ndust", cfg->ndust}};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -310,15 +297,7 @@ namespace shammodels::sph {
                     j.value("clamp_dust_frac", std::optional<Tscal>{}),
                     j.value("pair_gate_s_positivity_limiter", false));
             } else if (type == "monofluid_complete") {
-                // older dumps only stored ndust, use the defaults for the rest
-                set_monofluid_complete(
-                    j.at("ndust").get<u32>(),
-                    j.value("C_drift", Tscal{1.0}),
-                    j.value("cfl_density_threshold", shambase::get_epsilon<Tscal>()),
-                    j.value("ensure_s_j_positivity", true),
-                    j.value("smooth_s_positivity_limiter", false),
-                    j.value("clamp_dust_frac", std::optional<Tscal>{}),
-                    j.value("pair_gate_s_positivity_limiter", false));
+                set_monofluid_complete(j.at("ndust").get<u32>());
             } else {
                 shambase::throw_unimplemented();
             }
