@@ -28,6 +28,7 @@
 #include "shamcomm/logs.hpp"
 #include "shammath/riemann_common.hpp"
 #include "shammodels/common/amr/AMRBlock.hpp"
+#include "shammodels/ramses/GridCoordTransform.hpp"
 #include "shammodels/ramses/config/CoolingConfig.hpp"
 #include "shammodels/ramses/config/ExtForceConfig.hpp"
 #include "shammodels/ramses/config/enum_AMRInterpMode.hpp"
@@ -230,9 +231,9 @@ struct shammodels::basegodunov::SolverConfig {
     /// at the origin, so this is how a box not starting at 0 (e.g. centered on 0) is set up.
     Tvec grid_coord_offset = {0, 0, 0};
 
-    /// Convert integer grid coordinates to a physical position
-    inline Tvec grid_coord_to_pos(TgridVec coord) const {
-        return coord.template convert<Tscal>() * grid_coord_to_pos_fact + grid_coord_offset;
+    /// Transform from the integer grid coordinates to physical positions
+    inline GridCoordTransform<Tvec, TgridVec> get_transform() const {
+        return {grid_coord_to_pos_fact, grid_coord_offset};
     }
 
     static constexpr u32 NsideBlockPow = 1;

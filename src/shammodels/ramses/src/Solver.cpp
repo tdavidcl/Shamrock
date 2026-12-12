@@ -1029,7 +1029,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
     { // Compute cell infos
 
         modules::NodeComputeCellAABB<Tvec, TgridVec> node{
-            AMRBlock::Nside, solver_config.grid_coord_to_pos_fact, solver_config.grid_coord_offset};
+            AMRBlock::Nside, solver_config.get_transform()};
 
         node.set_edges(
             storage.block_counts_with_ghost,
@@ -1045,8 +1045,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
         modules::NodeComputeCoordinates<Tvec, TgridVec> node_coordinates{
             AMRBlock::block_size,
             AMRBlock::Nside,
-            solver_config.grid_coord_to_pos_fact,
-            solver_config.grid_coord_offset,
+            solver_config.get_transform(),
         };
 
         node_coordinates.set_edges(
