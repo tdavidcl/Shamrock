@@ -87,7 +87,6 @@
 #include "shammodels/sph/modules/NodeMonofluidTVADustDensityClamp.hpp"
 #include "shammodels/sph/modules/ParticleReordering.hpp"
 #include "shammodels/sph/modules/SetDustStoppingTimeConstant.hpp"
-#include "shammodels/sph/modules/SetDustStoppingTimeDragCoefficient.hpp"
 #include "shammodels/sph/modules/SetDustStoppingTimeEpstein.hpp"
 #include "shammodels/sph/modules/SetWhenMask.hpp"
 #include "shammodels/sph/modules/SinkParticlesAccreteQuantities.hpp"
@@ -2910,10 +2909,9 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
 
         using DustConfig = typename Config::DustConfig;
 
-        using None                     = typename DustConfig::None;
-        using ConstantStoppingTimes    = typename DustConfig::ConstantStoppingTimes;
-        using EpsteinDrag              = typename DustConfig::EpsteinDrag;
-        using ConstantDragCoefficients = typename DustConfig::ConstantDragCoefficients;
+        using None                  = typename DustConfig::None;
+        using ConstantStoppingTimes = typename DustConfig::ConstantStoppingTimes;
+        using EpsteinDrag           = typename DustConfig::EpsteinDrag;
 
         shamrock::patch::PatchDataLayerLayout &ghost_layout
             = shambase::get_check_ref(storage.ghost_layout.get());
@@ -2991,23 +2989,6 @@ void shammodels::sph::Solver<Tvec, Kern>::update_derivs(Tscal dt_hydro) {
                     t_j_field);
             }
             node_set_tj->evaluate();
-        } else if (
-            ConstantDragCoefficients *cfg_drag
-            = std::get_if<ConstantDragCoefficients>(&cfg.dust_drag_mode)) {
-
-            std::shared_ptr<shamrock::solvergraph::IDataEdge<std::vector<Tscal>>> input_K_j
-                = shamrock::solvergraph::IDataEdge<std::vector<Tscal>>::make_shared("", "");
-            input_K_j->data = cfg_drag->drag_coefficients;
-
-            std::shared_ptr<modules::SetDustStoppingTimeDragCoefficient<Tvec, Kern>> node_set_tj
-                = std::make_shared<modules::SetDustStoppingTimeDragCoefficient<Tvec, Kern>>(ndust);
-            {
-                node_set_tj->set_edges(
-                    gpart_mass, input_K_j, part_counts_with_ghost, hpart_refs, t_j_field);
-            }
-            node_set_tj->evaluate();
-        } else {
-            shambase::throw_unimplemented("unknown dust drag mode");
         }
 
         if (cfg.ballabio_ts_limiter) {

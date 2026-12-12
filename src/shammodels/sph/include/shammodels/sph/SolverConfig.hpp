@@ -342,18 +342,7 @@ namespace shammodels::sph {
             std::vector<Tscal> grains_densities;
         };
 
-        /**
-         * @brief Constant drag coefficients K_j, the stopping times being t_j = rho / K_j
-         *
-         * rho is the total (gas + dust) density of the particle. This is the parametrisation used
-         * by the tests of Hutchison et al. 2026 (arXiv 2606.10676).
-         */
-        struct ConstantDragCoefficients {
-            std::vector<Tscal> drag_coefficients;
-        };
-
-        std::variant<None, ConstantStoppingTimes, EpsteinDrag, ConstantDragCoefficients>
-            dust_drag_mode = None{};
+        std::variant<None, ConstantStoppingTimes, EpsteinDrag> dust_drag_mode = None{};
 
         bool ballabio_ts_limiter = false;
 
@@ -370,12 +359,6 @@ namespace shammodels::sph {
                        {"gamma", cfg->gamma},
                        {"grains_sizes", cfg->grains_sizes},
                        {"grains_densities", cfg->grains_densities}};
-            } else if (
-                const ConstantDragCoefficients *cfg
-                = std::get_if<ConstantDragCoefficients>(&dust_drag_mode)) {
-                j
-                    = {{"type", "constant_drag_coefficients"},
-                       {"drag_coefficients", cfg->drag_coefficients}};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -392,9 +375,6 @@ namespace shammodels::sph {
                     j.at("gamma").get<Tscal>(),
                     j.at("grains_sizes").get<std::vector<Tscal>>(),
                     j.at("grains_densities").get<std::vector<Tscal>>()};
-            } else if (j.at("type").get<std::string>() == "constant_drag_coefficients") {
-                dust_drag_mode
-                    = ConstantDragCoefficients{j.at("drag_coefficients").get<std::vector<Tscal>>()};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -403,10 +383,6 @@ namespace shammodels::sph {
         inline void set_drag_constant(ConstantStoppingTimes in) { dust_drag_mode = std::move(in); }
 
         inline void set_drag_epstein(EpsteinDrag in) { dust_drag_mode = std::move(in); }
-
-        inline void set_drag_coefficients(ConstantDragCoefficients in) {
-            dust_drag_mode = std::move(in);
-        }
 
         std::variant<None, DustEvolCoalaCoag<Tscal>> dust_evol_config = None{};
 
@@ -480,19 +456,6 @@ namespace shammodels::sph {
                     if (get_dust_nvar() != cfg->grains_sizes.size()) {
                         throw shambase::make_except_with_loc<std::invalid_argument>(
                             "grains_sizes size does not match the number of dust bins");
-                    }
-                } else if (
-                    ConstantDragCoefficients *cfg
-                    = std::get_if<ConstantDragCoefficients>(&dust_drag_mode)) {
-                    if (get_dust_nvar() != cfg->drag_coefficients.size()) {
-                        throw shambase::make_except_with_loc<std::invalid_argument>(
-                            "drag_coefficients size does not match the number of dust bins");
-                    }
-                    for (Tscal K : cfg->drag_coefficients) {
-                        if (!(K > 0)) {
-                            throw shambase::make_except_with_loc<std::invalid_argument>(
-                                "drag coefficients must be positive");
-                        }
                     }
                 }
             }

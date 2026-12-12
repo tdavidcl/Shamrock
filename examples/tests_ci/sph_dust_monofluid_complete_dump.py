@@ -4,8 +4,7 @@ CI test: full one-fluid dust layout and dump round trip
 
 The full one-fluid dust mode (Hutchison et al. 2026, arXiv 2606.10676) shares the TVA
 layout: ``s_j = sqrt(rho epsilon_j)``, ``ds_j_dt`` and ``delta_v``, plus the evolved
-``ddelta_v_dt``. This test checks that layout, the drag coefficient config
-(``t_j = rho / K_j``), a few time steps through the solver graph (the dust derivatives are
+``ddelta_v_dt``. This test checks that layout, a few time steps through the solver graph (the dust derivatives are
 still zero at this stage, so s_j and delta_v must not change), and that a dump reloads into
 a fresh context with the same config and bit-identical fields.
 """
@@ -25,7 +24,7 @@ DUMP_NAME = "sph_dust_monofluid_complete_dump.sham"
 ndust = 3
 rho = 1.0
 eps_j = [0.1, 0.2, 0.3]
-K_j = [1e3, 1.0, 1e-3]
+t_j = [1e-3, 1.0, 1e3]
 s_j_0 = [np.sqrt(rho * e) for e in eps_j]
 delta_v_0 = [(1e-3, 0.0, 0.0), (0.0, -2e-3, 0.0), (0.0, 0.0, 3e-3)]
 
@@ -41,7 +40,7 @@ def build_model():
         alpha_min=0.0, alpha_max=1, sigma_decay=0.1, alpha_u=1, beta_AV=2
     )
     cfg.set_dust_mode_monofluid_complete(ndust=ndust)
-    cfg.set_dust_drag_coefficients(K_j)
+    cfg.set_dust_drag_constant(t_j)
     cfg.set_boundary_periodic()
     cfg.set_eos_isothermal(1.0)
     model.set_solver_config(cfg)

@@ -403,17 +403,6 @@ namespace shammodels::sph::pybindings {
             self.dust_config.set_drag_constant({.stopping_times = std::move(ts)});
         });
         config_cls.def(
-            "set_dust_drag_coefficients",
-            [](TConfig &self, std::vector<Tscal> drag_coefficients) {
-                self.dust_config.set_drag_coefficients(
-                    {.drag_coefficients = std::move(drag_coefficients)});
-            },
-            py::arg("drag_coefficients"),
-            R"pbdoc(
-    Constant drag coefficients K_j, one per dust species. The stopping times are
-    ``t_j = rho / K_j``, with ``rho`` the total (gas + dust) density of the particle.
-)pbdoc");
-        config_cls.def(
             "set_dust_drag_epstein",
             [](TConfig &self,
                Tscal gamma,
