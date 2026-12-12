@@ -673,7 +673,7 @@ if shamrock.sys.world_rank() == 0:
         )
     ax_m.axhline(0, color="0.5", linewidth=0.5)
 
-    ax_m.set_ylabel(r"$M_{\rm d}(t) / M_{\rm d}(0) - 1$")
+    ax_m.set_ylabel(r"$M_d(t)/M_d(t=0) - 1$")
     ax_m.set_xlabel(r"$t / t_{\rm coag}$")
     ax_m.ticklabel_format(axis="y", style="sci", scilimits=(0, 0))
     ax_m.legend(loc="lower left")
