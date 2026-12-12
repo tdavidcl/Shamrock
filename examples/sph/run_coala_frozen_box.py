@@ -651,8 +651,11 @@ if shamrock.sys.world_rank() == 0:
     fig = plt.figure(figsize=(SINGLE_COLUMN_WIDTH, 2.6), layout="constrained", dpi=dpi)
     ax_m = fig.subplots()
 
-    ax_m.plot(t_axis, rel_err_box, color="0.0", label="whole box (Shamrock)")
-    track_colors = [plt.colormaps["viridis"](x) for x in np.linspace(0, 0.85, ntrack)]
+    # same blue and orange as the source-term coupling figure (fig_coupling_a)
+    color_box = "#2a78d6"
+    color_track = "#eb6834"
+    ax_m.plot(t_axis, rel_err_box, color=color_box, label="whole box (Shamrock)")
+    track_colors = [color_track] * ntrack
     for itrack in range(ntrack):
         c = track_colors[itrack]
         ax_m.plot(
