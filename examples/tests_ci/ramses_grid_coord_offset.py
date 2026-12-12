@@ -10,7 +10,8 @@ The same setup (a Gaussian density bump falling onto a point mass) is run twice:
 :math:`[0, 1]^3`, and once on the box :math:`[-1/2, 1/2]^3` obtained with an offset of
 :math:`-1/2`, with the bump and the point mass moved by the same amount. The positions are exact
 in binary in both cases, so the two runs must be bitwise identical. The positions seen by
-``set_field_value_lambda``, ``get_cell_coords`` and ``render_slice`` are also checked.
+``set_field_value_lambda``, ``get_cell_coords`` and ``render_slice`` are also checked, as well
+as ``make_base_grid`` rejecting a block size that is not a power of 2.
 """
 
 import numpy as np
@@ -82,6 +83,22 @@ def run(offset):
 
     return ctx.collect_data(), rho_slice
 
+
+def check_non_pow2_block_rejected():
+    # cell bounds are integer grid coordinates only for power of 2 block sizes
+    ctx = shamrock.Context()
+    ctx.pdata_layout_new()
+    model = shamrock.get_Model_Ramses(context=ctx, vector_type="f64_3", grid_repr="i64_3")
+    model.set_solver_config(model.gen_default_config())
+    model.init_scheduler(int(1e7), 1)
+    try:
+        model.make_base_grid((0, 0, 0), (3, 3, 3), (base, base, base))
+    except ValueError:
+        return
+    raise AssertionError("make_base_grid accepted a block size that is not a power of 2")
+
+
+check_non_pow2_block_rejected()
 
 data_ref, slice_ref = run((0.0, 0.0, 0.0))
 data_off, slice_off = run((-0.5, -0.5, -0.5))

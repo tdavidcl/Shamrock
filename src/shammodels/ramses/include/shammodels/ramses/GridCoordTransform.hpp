@@ -40,9 +40,6 @@ namespace shammodels::basegodunov {
         inline Tvec operator()(TgridVec coord) const {
             return coord.template convert<Tscal>() * scale + offset;
         }
-
-        /// Physical position of the (non integer) grid coordinate \p coord
-        inline Tvec operator()(Tvec coord) const { return coord * scale + offset; }
     };
 
 } // namespace shammodels::basegodunov

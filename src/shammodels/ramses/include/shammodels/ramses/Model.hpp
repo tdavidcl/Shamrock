@@ -119,9 +119,7 @@ namespace shammodels::basegodunov {
             using Block    = typename Solver::Config::AMRBlock;
             auto tmp       = Block::utils_get_cell_coords(block_coords, lid);
             auto transform = solver.solver_config.get_transform();
-            tmp.first      = transform(tmp.first);
-            tmp.second     = transform(tmp.second);
-            return tmp;
+            return {transform(tmp.first), transform(tmp.second)};
         }
 
         inline f64 evolve_once_time_expl(f64 t_curr, f64 dt_input) {
