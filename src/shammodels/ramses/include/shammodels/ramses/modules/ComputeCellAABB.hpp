@@ -28,10 +28,12 @@ namespace shammodels::basegodunov::modules {
         using Tscal = shambase::VecComponent<Tvec>;
         u32 block_nside;
         Tscal grid_coord_to_pos_fact;
+        Tvec grid_coord_offset;
 
         public:
-        NodeComputeCellAABB(u32 block_nside, Tscal grid_coord_to_pos_fact)
-            : block_nside(block_nside), grid_coord_to_pos_fact(grid_coord_to_pos_fact) {}
+        NodeComputeCellAABB(u32 block_nside, Tscal grid_coord_to_pos_fact, Tvec grid_coord_offset)
+            : block_nside(block_nside), grid_coord_to_pos_fact(grid_coord_to_pos_fact),
+              grid_coord_offset(grid_coord_offset) {}
 
         struct Edges {
             const shamrock::solvergraph::Indexes<u32> &sizes;

@@ -81,7 +81,7 @@ auto shammodels::basegodunov::modules::AnalysisSodTube<Tvec, TgridVec>::compute_
                     TgridVec lower = acc_block_min[block_id];
                     TgridVec upper = acc_block_max[block_id];
 
-                    Tvec lower_flt = lower.template convert<Tscal>() * dxfact;
+                    Tvec lower_flt = solver_config.grid_coord_to_pos(lower);
 
                     // size from the int coords difference, so that it does not depend on the block
                     // position
