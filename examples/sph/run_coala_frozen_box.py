@@ -588,7 +588,8 @@ def plot_particle(itrack, filename):
     ax_err.set_yscale("log")
     ax_err.set_ylim(1e-12, 1e-2)
     ax_err.set_xlabel(r"grain size $s$ [m]")
-    ax_err.set_ylabel(r"$|\Delta\epsilon_j|/\sum_j\epsilon_j$")
+    # small sum: mathtext has no \textstyle
+    ax_err.set_ylabel(r"$|\Delta\epsilon_j|/\Sigma_j\epsilon_j$")
 
     sm = cm.ScalarMappable(cmap=time_cmap, norm=time_norm)
     sm.set_array([])
