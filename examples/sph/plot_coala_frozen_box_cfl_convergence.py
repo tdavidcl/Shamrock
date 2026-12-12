@@ -97,6 +97,7 @@ for f in cfl_factors:
     err_mass_track.append(np.max(np.abs(mass["rel_err_part_sham"][:, 0])))
 
 dt_cfl = np.array(dt_cfl)
+cfl = np.array(cfl_factors)
 results = {
     "cfl_factor": cfl_factors,
     "dt_cfl_over_t_coag": dt_cfl.tolist(),
@@ -127,7 +128,7 @@ fig = plt.figure(figsize=(3.4, 3.4), layout="constrained", dpi=250)
 ax_eps, ax_mass = fig.subplots(2, 1, sharex=True)
 
 ax_eps.plot(
-    dt_cfl,
+    cfl,
     err_eps,
     color=color_track,
     marker="o",
@@ -137,7 +138,7 @@ ax_eps.plot(
 ax_eps.set_ylabel(r"$\max_{t,j} |\Delta\epsilon_j|/\Sigma_j\epsilon_j$")
 
 ax_mass.plot(
-    dt_cfl,
+    cfl,
     err_mass_box,
     color=color_box,
     marker="s",
@@ -145,7 +146,7 @@ ax_mass.plot(
     label=f"whole box (order {order(err_mass_box):.1f})",
 )
 ax_mass.plot(
-    dt_cfl,
+    cfl,
     err_mass_track,
     color=color_track,
     marker="o",
@@ -159,13 +160,23 @@ for ax in [ax_eps, ax_mass]:
     ax.set_yscale("log")
 ax_eps.legend(loc="lower right")
 # room above the curves for the legend
-ax_mass.set_ylim(0.5 * min(err_mass_box), 3 * max(err_mass_track))
+ax_mass.set_ylim(0.5 * min(err_mass_box), 8 * max(err_mass_track))
 ax_mass.legend(loc="upper left")
 
-ax_mass.set_xlabel(r"$\Delta t_{\rm cfl} / t_{\rm coag}$")
-# ticks at the time steps of the runs
+# bottom axis: CFL multiplier (C_cour = C_force = 0.1 for a multiplier of 1),
+# top axis: the corresponding time step in units of t_coag
+ax_mass.set_xlabel(r"CFL multiplier ($C_{\rm cour} = C_{\rm force} = 0.1 \times$)")
 ax_mass.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
-ax_mass.set_xticks(dt_cfl, [f"{x:.1e}" for x in dt_cfl])
+ax_mass.set_xticks(cfl, [f"{f:g}" for f in cfl_factors])
+
+# Delta t_cfl / t_coag is proportional to the multiplier
+dt_per_cfl = dt_cfl[0] / cfl[0]
+ax_top = ax_eps.secondary_xaxis(
+    "top", functions=(lambda f: f * dt_per_cfl, lambda d: d / dt_per_cfl)
+)
+ax_top.set_xlabel(r"$\Delta t_{\rm cfl} / t_{\rm coag}$")
+ax_top.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+ax_top.set_xticks(dt_cfl, [f"{d:.1e}" for d in dt_cfl])
 fig.align_ylabels()
 
 for ext in ["png", "pdf"]:
