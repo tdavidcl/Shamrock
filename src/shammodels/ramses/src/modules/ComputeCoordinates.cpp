@@ -47,15 +47,15 @@ namespace shammodels::basegodunov::modules {
 
         Tscal one_over_Nside = 1. / block_nside;
 
-        Tscal dxfact = grid_coord_to_pos_fact;
-        Tvec x0      = grid_coord_offset;
+        auto grid_transform = transform;
+        Tscal dxfact        = grid_transform.scale;
 
         sham::distributed_data_kernel_call(
             shamsys::instance::get_compute_scheduler_ptr(),
             sham::DDMultiRef{block_min_spans, block_max_spans},
             sham::DDMultiRef{cell_coord_spans},
             cell_counts,
-            [one_over_Nside, dxfact, x0](
+            [one_over_Nside, dxfact, grid_transform](
                 u32 i,
                 const TgridVec *__restrict index_block_min,
                 const TgridVec *__restrict index_block_max,
@@ -64,8 +64,7 @@ namespace shammodels::basegodunov::modules {
                                                          // cell belongs
                 u32 cell_loc_id = i % AMRBlock::block_size; // index of the cell within the block
 
-                Tvec pos_block_min
-                    = index_block_min[block_id].template convert<Tscal>() * dxfact + x0;
+                Tvec pos_block_min = grid_transform(index_block_min[block_id]);
 
                 // size from the int coords difference, so that it does not depend on the block
                 // position
@@ -106,9 +105,8 @@ namespace shammodels::basegodunov::modules {
         replace_edges_tex_symbols(tex);
 
         shambase::replace_all(tex, "{block_nside}", sham::format("{}", block_nside));
-        shambase::replace_all(
-            tex, "{grid_coord_to_pos_fact}", sham::format("{}", grid_coord_to_pos_fact));
-        shambase::replace_all(tex, "{grid_coord_offset}", sham::format("{}", grid_coord_offset));
+        shambase::replace_all(tex, "{grid_coord_to_pos_fact}", sham::format("{}", transform.scale));
+        shambase::replace_all(tex, "{grid_coord_offset}", sham::format("{}", transform.offset));
 
         return tex;
     }

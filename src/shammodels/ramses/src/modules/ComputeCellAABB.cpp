@@ -36,21 +36,20 @@ namespace {
                 &spans_cell0block_aabb_lower,
             const shambase::DistributedData<u32> &sizes,
             u32 block_nside,
-            Tscal grid_coord_to_pos_fact,
-            Tvec grid_coord_offset) {
+            shammodels::basegodunov::GridCoordTransform<Tvec, TgridVec> transform) {
 
             const shambase::DistributedData<u32> &block_counts = sizes;
 
             Tscal one_over_Nside = 1. / block_nside;
 
-            Tscal dxfact = grid_coord_to_pos_fact;
+            Tscal dxfact = transform.scale;
 
             sham::distributed_data_kernel_call(
                 shamsys::instance::get_compute_scheduler_ptr(),
                 sham::DDMultiRef{spans_block_min, spans_block_max},
                 sham::DDMultiRef{spans_block_cell_sizes, spans_cell0block_aabb_lower},
                 block_counts,
-                [one_over_Nside, dxfact, grid_coord_offset](
+                [one_over_Nside, dxfact, transform](
                     u32 i,
                     const TgridVec *__restrict acc_block_min,
                     const TgridVec *__restrict acc_block_max,
@@ -59,7 +58,7 @@ namespace {
                     TgridVec lower = acc_block_min[i];
                     TgridVec upper = acc_block_max[i];
 
-                    Tvec lower_flt = lower.template convert<Tscal>() * dxfact + grid_coord_offset;
+                    Tvec lower_flt = transform(lower);
 
                     // size from the int coords difference, so that it does not depend on the block
                     // position
@@ -95,8 +94,7 @@ namespace shammodels::basegodunov::modules {
             edges.spans_cell0block_aabb_lower.get_spans(),
             edges.sizes.indexes,
             block_nside,
-            grid_coord_to_pos_fact,
-            grid_coord_offset);
+            transform);
     }
 
     template<class Tvec, class TgridVec>
@@ -127,9 +125,8 @@ namespace shammodels::basegodunov::modules {
         shambase::replace_all(tex, "{block_cell_sizes}", block_cell_sizes);
         shambase::replace_all(tex, "{cell0block_aabb_lower}", cell0block_aabb_lower);
         shambase::replace_all(tex, "{block_nside}", sham::format("{}", block_nside));
-        shambase::replace_all(
-            tex, "{grid_coord_to_pos_fact}", sham::format("{}", grid_coord_to_pos_fact));
-        shambase::replace_all(tex, "{grid_coord_offset}", sham::format("{}", grid_coord_offset));
+        shambase::replace_all(tex, "{grid_coord_to_pos_fact}", sham::format("{}", transform.scale));
+        shambase::replace_all(tex, "{grid_coord_offset}", sham::format("{}", transform.offset));
 
         return tex;
     }
