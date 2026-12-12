@@ -11,7 +11,9 @@ terminal velocity approximation of the SPH test), settles towards the midplane.
 For now the stopping times are fixed: they are the Epstein stopping times of each grain size at
 the midplane density, so the Stokes numbers do not depend on :math:`z` (unlike in the SPH test).
 The dust profiles are compared to a 1D reference solution of the dust continuity and momentum
-equations with the same fixed Stokes numbers, the gas being at rest.
+equations with the same fixed Stokes numbers, the gas being at rest. The largest grains
+(St ~ 0.45) collapse onto the midplane in less than an orbit, which this reference cannot
+resolve, so their reference is only shown until then.
 
 If you want to change the resolution, you can set the NZ environment variable (number of cells
 along z).
@@ -263,7 +265,18 @@ def _S_rho_system(rho, v, vp, hz, tau, Nz):
 
 def S_rho(rho, v, vp, hz, tau, Nz):
     ab_A, r = _S_rho_system(rho, v, vp, hz, tau, Nz)
-    return np.maximum(solve_banded((1, 1), ab_A, r), 0)
+    ret = np.maximum(solve_banded((1, 1), ab_A, r), 0)
+
+    # The species that settle faster than they are resolved collapse onto the midplane, the
+    # scheme then oscillates around 0 outside of it. Once the density reaches 0 on one side, zero
+    # it up to the boundary (same as the reference of the SPH test).
+    center = len(ret) // 2
+    right = ret[center:]
+    ret[center:] = right * ~(np.cumsum(right == 0) > 0)
+    left = ret[: center + 1][::-1]
+    ret[: center + 1] = (left * ~(np.cumsum(left == 0) > 0))[::-1]
+
+    return ret
 
 
 @maybe_njit
@@ -333,6 +346,8 @@ class ReferenceDustySettle:
         self.rho_d = (dtg_j * dust_mask(self.z) + eps_floor) * self.rho_g
         self.v_d = np.zeros_like(self.z)
         self.tbar = 0.0
+        self.mass0 = np.sum(self.rho_d)
+        self.resolved = True
 
     def advance(self, tau):
         Nz, hz = self.Nz, self.hz
@@ -345,8 +360,17 @@ class ReferenceDustySettle:
 
     def advance_until(self, t):
         tbar_target = t * Omega0
-        while self.tbar < tbar_target - 1e-12:
+        while self.resolved and self.tbar < tbar_target - 1e-12:
             self.advance(min(self.tau, tbar_target - self.tbar))
+
+            # A species with St close to 1/2 collapses onto the midplane within an orbit, which
+            # the reference cannot resolve: it stops conserving the dust mass. It is then no
+            # longer a reference, and is not plotted anymore.
+            if abs(np.sum(self.rho_d) / self.mass0 - 1) > 1e-6:
+                self.resolved = False
+                print(
+                    f"reference with St = {self.St_j:.3e} unresolved at t = {self.tbar:.2f} / Omega"
+                )
 
     def epsilon(self):
         return self.rho_d / self.rho_g
@@ -538,7 +562,10 @@ def analyse_and_plot(ianalysis):
     eps = rho_d / rho_g[:, None]
 
     l2_error = [
-        compute_L2_error(z, eps[:, j], reference[j].z, reference[j].epsilon()) for j in range(ndust)
+        compute_L2_error(z, eps[:, j], reference[j].z, reference[j].epsilon())
+        if reference[j].resolved
+        else np.nan
+        for j in range(ndust)
     ]
     save_analysis_data("l2_error.json", "l2_error", l2_error, ianalysis, t)
     save_analysis_data("dust_mass.json", "dust_mass", prof["dust_mass"], ianalysis, t)
@@ -565,11 +592,12 @@ def analyse_and_plot(ianalysis):
         c = dust_colors[j]
         ref = reference[j]
         ax_rho.plot(z, rho_d[:, j] * to_dens, ".", color=c, ms=3)
-        ax_rho.plot(ref.z, ref.rho_d * to_dens, "--", color="0.0", lw=0.8)
         ax_eps.plot(z, eps[:, j], ".", color=c, ms=3)
-        ax_eps.plot(ref.z, ref.epsilon(), "--", color="0.0", lw=0.8)
         ax_v.plot(z, prof["vz_d"][:, j] * to_speed, ".", color=c, ms=3)
-        ax_v.plot(ref.z, ref.v_dust() * to_speed, "--", color="0.0", lw=0.8)
+        if ref.resolved:
+            ax_rho.plot(ref.z, ref.rho_d * to_dens, "--", color="0.0", lw=0.8)
+            ax_eps.plot(ref.z, ref.epsilon(), "--", color="0.0", lw=0.8)
+            ax_v.plot(ref.z, ref.v_dust() * to_speed, "--", color="0.0", lw=0.8)
 
     ax_rho.plot(z, rho_g * to_dens, ".", color="0.0", ms=3)
     ax_rho.plot(z, np.sum(rho_d, axis=1) * to_dens, ".", color="0.5", ms=3)
