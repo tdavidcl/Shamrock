@@ -119,8 +119,8 @@ namespace shammodels::basegodunov {
             using Block    = typename Solver::Config::AMRBlock;
             auto tmp       = Block::utils_get_cell_coords(block_coords, lid);
             auto transform = solver.solver_config.get_transform();
-            tmp.first      = tmp.first * transform.scale + transform.offset;
-            tmp.second     = tmp.second * transform.scale + transform.offset;
+            tmp.first      = transform(tmp.first);
+            tmp.second     = transform(tmp.second);
             return tmp;
         }
 
