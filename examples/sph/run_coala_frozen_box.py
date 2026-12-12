@@ -84,30 +84,18 @@ if not shamrock.sys.is_initialized():
     shamrock.change_loglevel(1)
     shamrock.sys.init("0:0")
 
-shamrock.matplotlib.set_shamrock_mpl_style()
-
-# Same sizes as the other figures of the paper (A&A single column)
+# Same style as the other figures of the paper (e.g. fig_coupling_a): matplotlib
+# defaults with serif fonts, single column width
+mpl.rcdefaults()
 mpl.rcParams.update(
     {
-        "font.size": 8,
-        "axes.labelsize": 9,
-        "axes.titlesize": 9,
-        "figure.titlesize": 9,
-        "xtick.labelsize": 7.5,
-        "ytick.labelsize": 7.5,
+        "font.family": "serif",
+        "mathtext.fontset": "cm",
+        "font.size": 9,
         "legend.fontsize": 7,
-        "legend.title_fontsize": 7,
-        "axes.labelpad": 2,
-        "axes.titlepad": 4,
-        "axes.linewidth": 0.6,
-        "legend.framealpha": 1.0,
-        "lines.linewidth": 1.0,
-        "lines.markersize": 3.0,
-        "axes.grid": True,
-        "axes.grid.which": "both",
-        "grid.linestyle": ":",
-        "grid.alpha": 0.5,
-        "grid.linewidth": 0.5,
+        "xtick.labelsize": 8,
+        "ytick.labelsize": 8,
+        "lines.linewidth": 1.2,
     }
 )
 
@@ -183,7 +171,7 @@ coala_eps_factor = float(
 n_plot_times = 6
 cmap = "plasma"
 dpi = 250
-SINGLE_COLUMN_WIDTH = 88 / 25.4  # in, A&A single column
+SINGLE_COLUMN_WIDTH = 3.4  # in, single column (as fig_coupling_a)
 
 # Paths
 sim_folder = f"_to_trash/coala_frozen_box_{nside}_{ndust}_cfl{cfl_factor:g}/"
@@ -561,7 +549,12 @@ def plot_particle(itrack, filename):
     for i in i_plot:
         c = time_cmap(time_norm((t_rec[i] - t_rec[0]) / t_coag))
         ax.plot(
-            grain_size_si, eps_shamrock[i, itrack], color=c, linestyle="-", marker="."
+            grain_size_si,
+            eps_shamrock[i, itrack],
+            color=c,
+            linestyle="-",
+            marker=".",
+            markersize=4,
         )
         ax.plot(grain_size_si, eps_coala[i, itrack], color=c, linestyle="--")
 
@@ -582,11 +575,16 @@ def plot_particle(itrack, filename):
         ],
         labels=["Shamrock", "Coala"],
         loc="lower left",
+        frameon=False,
+        handlelength=1.5,
+        handletextpad=0.4,
+        borderaxespad=0.2,
     )
 
     ax_err.set_xscale("log")
     ax_err.set_yscale("log")
     ax_err.set_ylim(1e-12, 1e-2)
+    ax_err.set_yticks([1e-12, 1e-9, 1e-6, 1e-3])
     ax_err.set_xlabel(r"grain size $s$ [m]")
     # small sum: mathtext has no \textstyle
     ax_err.set_ylabel(r"$|\Delta\epsilon_j|/\Sigma_j\epsilon_j$")
@@ -648,7 +646,7 @@ if shamrock.sys.world_rank() == 0:
         rel_err_part_coala=rel_err_part_coala,
     )
 
-    fig = plt.figure(figsize=(SINGLE_COLUMN_WIDTH, 2.6), layout="constrained", dpi=dpi)
+    fig = plt.figure(figsize=(SINGLE_COLUMN_WIDTH, 2.5), layout="constrained", dpi=dpi)
     ax_m = fig.subplots()
 
     # same blue and orange as the source-term coupling figure (fig_coupling_a)
@@ -676,7 +674,7 @@ if shamrock.sys.world_rank() == 0:
     ax_m.set_ylabel(r"$M_d(t)/M_d(t=0) - 1$")
     ax_m.set_xlabel(r"$t / t_{\rm coag}$")
     ax_m.ticklabel_format(axis="y", style="sci", scilimits=(0, 0))
-    ax_m.legend(loc="lower left")
+    ax_m.legend(loc="lower left", frameon=False)
     for ext in ["png", "pdf"]:
         plt.savefig(sim_folder + f"dust_mass_conservation.{ext}")
     plt.show()
