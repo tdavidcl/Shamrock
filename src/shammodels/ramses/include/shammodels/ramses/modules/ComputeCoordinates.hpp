@@ -56,8 +56,7 @@ namespace shammodels::basegodunov::modules {
         NodeComputeCoordinates(
             u32 block_size, u32 block_nside, Tscal grid_coord_to_pos_fact, Tvec grid_coord_offset)
             : block_size(block_size), block_nside(block_nside),
-              grid_coord_to_pos_fact(grid_coord_to_pos_fact),
-              grid_coord_offset(grid_coord_offset) {
+              grid_coord_to_pos_fact(grid_coord_to_pos_fact), grid_coord_offset(grid_coord_offset) {
 
             if (block_nside != 2) {
                 shambase::throw_with_loc<std::runtime_error>(
