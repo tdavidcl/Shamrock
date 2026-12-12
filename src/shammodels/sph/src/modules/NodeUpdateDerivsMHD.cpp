@@ -1,0 +1,524 @@
+// -------------------------------------------------------//
+//
+// SHAMROCK code for hydrodynamics
+// Copyright (c) 2021-2026 Timothée David--Cléris <tim.shamrock@proton.me>
+// SPDX-License-Identifier: CeCILL Free Software License Agreement v2.1
+// Shamrock is licensed under the CeCILL 2.1 License, see LICENSE for more information
+//
+// -------------------------------------------------------//
+
+/**
+ * @file NodeUpdateDerivsMHD.cpp
+ * @author Timothée David--Cléris (tim.shamrock@proton.me)
+ * @brief
+ *
+ */
+
+#include "shambase/exception.hpp"
+#include "shambackends/kernel_call.hpp"
+#include "shammath/sphkernels.hpp"
+#include "shammodels/sph/math/density.hpp"
+#include "shammodels/sph/math/mhd.hpp"
+#include "shammodels/sph/modules/NodeUpdateDerivsMHD.hpp"
+#include "shamrock/patch/PatchDataFieldSpan.hpp"
+#include "shamsys/NodeInstance.hpp"
+#include "shamtree/TreeTraversal.hpp"
+#include <stdexcept>
+
+namespace {
+
+    /**
+     * @brief Optional span of an optional edge, binds to a null pointer in the kernel if absent
+     *
+     * Used in place of the buffer in sham::MultiRef, so that the kernel gets nullptr for an
+     * unset optional edge (as with sham::MultiRefOpt). Span is const for read only edges.
+     */
+    template<class T, class Span>
+    struct OptionalSpan {
+        Span *span;
+
+        const T *get_read_access(sham::EventList &depends_list) {
+            if (span == nullptr) {
+                return nullptr;
+            }
+            return span->get_read_access(depends_list);
+        }
+
+        T *get_write_access(sham::EventList &depends_list) {
+            if (span == nullptr) {
+                return nullptr;
+            }
+            return span->get_write_access(depends_list);
+        }
+
+        void complete_event_state(sycl::event e) {
+            if (span != nullptr) {
+                span->complete_event_state(e);
+            }
+        }
+    };
+
+    /// Get the span of patch id_patch of an optional edge (nullptr if the edge is not set)
+    template<class T, class OptEdge>
+    auto get_opt_span(OptEdge &edge, u64 id_patch) {
+        using Span
+            = std::remove_reference_t<decltype(edge.value().get().get_spans().get(id_patch))>;
+        if (edge.has_value()) {
+            return OptionalSpan<T, Span>{&edge.value().get().get_spans().get(id_patch)};
+        }
+        return OptionalSpan<T, Span>{nullptr};
+    }
+
+    /// Throw if an optional edge is set while its switch is off (or the other way around)
+    template<class OptEdge>
+    void check_opt_edge(const OptEdge &edge, bool expected, const char *name) {
+        if (edge.has_value() != expected) {
+            shambase::throw_with_loc<std::invalid_argument>(shambase::format(
+                "NodeUpdateDerivsMHD: the optional edge {} is {} while its switch is {}",
+                name,
+                edge.has_value() ? "set" : "not set",
+                expected ? "on" : "off"));
+        }
+    }
+
+    /**
+     * @brief Kernel adding the pure MHD terms to the derivatives of particle id_a, for one
+     * compile time combination of MHD flavour, tensile correction & density weighting
+     *
+     * J, the eta fields and the debug fields are null pointers when their runtime switch is off.
+     */
+    template<
+        class Tvec,
+        template<class> class SPHKernel,
+        shamrock::sph::mhd::MHDType mhd_mode,
+        shammodels::TensileCorrection tensile_corr_mode,
+        shammodels::MHDDensityWeighting density_weighting>
+    struct KernelUpdateDerivsMHD {
+        using Tscal             = shambase::VecComponent<Tvec>;
+        using Kernel            = SPHKernel<Tscal>;
+        using TensileCorrection = shammodels::TensileCorrection;
+
+        Tscal pmass;
+        Tscal sigma_mhd;
+        Tscal cleaning_fac;
+        Tscal alpha_B;
+        Tscal mu_0;
+        Tscal etaO;
+        Tscal etaH;
+        Tscal etaAD;
+        bool eta_fields;
+        bool do_nimhd;
+        bool do_MHD_debug;
+
+        inline void operator()(
+            unsigned int id_a,
+            shamrock::tree::ObjectCache::ptrs_read ploop_ptrs,
+            const Tvec *__restrict xyz,
+            const Tvec *__restrict vxyz,
+            const Tscal *__restrict hpart,
+            const Tscal *__restrict omega,
+            const Tscal *__restrict cs,
+            const Tscal *__restrict pressure,
+            const Tvec *__restrict B_on_rho,
+            const Tscal *__restrict psi_on_ch,
+            const Tvec *__restrict J_field,       // nullptr if !do_nimhd
+            const Tscal *__restrict eta_o_field,  // nullptr if !eta_fields
+            const Tscal *__restrict eta_h_field,  // nullptr if !eta_fields
+            const Tscal *__restrict eta_ad_field, // nullptr if !eta_fields
+            Tvec *__restrict axyz,
+            Tscal *__restrict du,
+            Tvec *__restrict dB_on_rho,
+            Tscal *__restrict dpsi_on_ch,
+            Tscal *__restrict drho_dt,
+            Tvec *__restrict mag_pressure,   // nullptr if !do_MHD_debug
+            Tvec *__restrict mag_tension,    // nullptr if !do_MHD_debug
+            Tvec *__restrict gas_pressure,   // nullptr if !do_MHD_debug
+            Tvec *__restrict tensile_corr,   // nullptr if !do_MHD_debug
+            Tscal *__restrict psi_propag,    // nullptr if !do_MHD_debug
+            Tscal *__restrict psi_diff,      // nullptr if !do_MHD_debug
+            Tscal *__restrict psi_cons,      // nullptr if !do_MHD_debug
+            Tscal *__restrict u_mhd) const { // nullptr if !do_MHD_debug
+            using namespace shamrock::sph;
+
+            shamrock::tree::ObjectCacheIterator particle_looper(ploop_ptrs);
+
+            constexpr Tscal Rker2 = Kernel::Rkern * Kernel::Rkern;
+
+            Tscal h_a     = hpart[id_a];
+            Tvec xyz_a    = xyz[id_a];
+            Tvec vxyz_a   = vxyz[id_a];
+            Tscal cs_a    = cs[id_a];
+            Tscal omega_a = omega[id_a];
+
+            Tvec J_a = (do_nimhd) ? J_field[id_a] : Tvec{0, 0, 0};
+
+            Tscal etaO_a  = (eta_fields) ? eta_o_field[id_a] : etaO;
+            Tscal etaH_a  = (eta_fields) ? eta_h_field[id_a] : etaH;
+            Tscal etaAD_a = (eta_fields) ? eta_ad_field[id_a] : etaAD;
+
+            Tscal rho_a    = rho_h(pmass, h_a, Kernel::hfactd);
+            Tscal rho_a_sq = rho_a * rho_a;
+
+            Tvec B_a         = B_on_rho[id_a] * rho_a;
+            Tscal v_alfven_a = sycl::sqrt(sycl::dot(B_a, B_a) / (mu_0 * rho_a));
+            Tscal v_shock_a  = sycl::sqrt(cs_a * cs_a + v_alfven_a * v_alfven_a);
+            Tscal psi_a      = cleaning_fac * psi_on_ch[id_a] * v_shock_a;
+
+            // prefactor of the tensile instability correction, Bhat_a = factor * B_a
+            // compile time selection
+            Tscal tensile_corr_factor_a;
+            if constexpr (tensile_corr_mode == TensileCorrection::PhantomBetaSwitch) {
+                tensile_corr_factor_a = shamrock::sph::mhd::tensile_corr_factor_beta_switch(
+                    pressure[id_a], B_a, mu_0);
+            } else {
+                tensile_corr_factor_a = shamrock::sph::mhd::tensile_corr_factor_borve<Tscal>();
+            }
+
+            Tvec force_mhd{0, 0, 0};
+            Tscal tmpdU_mhd = 0;
+            Tvec magnetic_eq{0, 0, 0};
+            Tscal psi_eq  = 0;
+            Tscal drho_eq = 0;
+
+            Tvec mag_pressure_term{0, 0, 0};
+            Tvec mag_tension_term{0, 0, 0};
+            Tvec tensile_corr_term{0, 0, 0};
+            Tscal psi_propag_term = 0;
+            Tscal psi_diff_term   = 0;
+            Tscal psi_cons_term   = 0;
+
+            particle_looper.for_each_object(id_a, [&](u32 id_b) {
+                Tvec dr    = xyz_a - xyz[id_b];
+                Tscal rab2 = sycl::dot(dr, dr);
+                Tscal h_b  = hpart[id_b];
+
+                if (rab2 > h_a * h_a * Rker2 && rab2 > h_b * h_b * Rker2) {
+                    return;
+                }
+
+                Tvec vxyz_b   = vxyz[id_b];
+                Tscal omega_b = omega[id_b];
+                Tscal cs_b    = cs[id_b];
+                Tscal rab     = sycl::sqrt(rab2);
+
+                Tvec J_b = (do_nimhd) ? J_field[id_b] : Tvec{0, 0, 0};
+
+                Tscal etaO_b  = (eta_fields) ? eta_o_field[id_b] : etaO;
+                Tscal etaH_b  = (eta_fields) ? eta_h_field[id_b] : etaH;
+                Tscal etaAD_b = (eta_fields) ? eta_ad_field[id_b] : etaAD;
+
+                Tscal rho_b      = rho_h(pmass, h_b, Kernel::hfactd);
+                Tvec B_b         = B_on_rho[id_b] * rho_b;
+                Tscal v_alfven_b = sycl::sqrt(sycl::dot(B_b, B_b) / (mu_0 * rho_b));
+                Tscal v_shock_b  = sycl::sqrt(cs_b * cs_b + v_alfven_b * v_alfven_b);
+                Tscal psi_b      = cleaning_fac * psi_on_ch[id_b] * v_shock_b;
+
+                Tscal Fab_a = Kernel::dW_3d(rab, h_a);
+                Tscal Fab_b = Kernel::dW_3d(rab, h_b);
+
+                shamrock::sph::mhd::
+                    add_to_derivs_spmhd<Kernel, Tvec, Tscal, mhd_mode, density_weighting>(
+                        pmass,
+                        dr,
+                        rab,
+                        rho_a,
+                        rho_a_sq,
+                        rho_b,
+                        omega_a,
+                        omega_b,
+                        Fab_a,
+                        Fab_b,
+                        vxyz_a,
+                        vxyz_b,
+                        cs_a,
+                        cs_b,
+                        h_a,
+                        h_b,
+                        alpha_B,
+                        B_a,
+                        B_b,
+                        J_a,
+                        J_b,
+                        psi_a,
+                        psi_b,
+                        mu_0,
+                        sigma_mhd,
+                        tensile_corr_factor_a,
+                        etaO_a,
+                        etaH_a,
+                        etaAD_a,
+                        etaO_b,
+                        etaH_b,
+                        etaAD_b,
+                        force_mhd,
+                        tmpdU_mhd,
+                        magnetic_eq,
+                        psi_eq,
+                        drho_eq,
+                        mag_pressure_term,
+                        mag_tension_term,
+                        tensile_corr_term,
+                        psi_propag_term,
+                        psi_diff_term,
+                        psi_cons_term);
+            });
+
+            if (do_nimhd) {
+                // only add once per particle
+                Tscal u_NI = shamrock::sph::mhd::u_ni_heating<Tvec, Tscal, mhd_mode>(
+                    B_a, J_a, rho_a, etaO_a, etaH_a, etaAD_a, mu_0);
+                tmpdU_mhd += u_NI;
+            }
+
+            if (do_MHD_debug) {
+                // at this point axyz only contains the hydro terms (gas pressure + AV)
+                gas_pressure[id_a] = axyz[id_a];
+                mag_pressure[id_a] = mag_pressure_term;
+                mag_tension[id_a]  = mag_tension_term;
+                tensile_corr[id_a] = tensile_corr_term;
+                psi_propag[id_a]   = cleaning_fac * psi_propag_term;
+                psi_diff[id_a]     = psi_diff_term;
+                psi_cons[id_a]     = -sigma_mhd * psi_a / h_a;
+                u_mhd[id_a]        = tmpdU_mhd;
+            }
+
+            axyz[id_a] += force_mhd;
+            du[id_a] += tmpdU_mhd;
+            dB_on_rho[id_a] = magnetic_eq;
+            // damping -psi/(ch tau), tau = h/(sigma ch) (Tricco & Price 2012)
+            dpsi_on_ch[id_a] = cleaning_fac * (psi_eq - sigma_mhd * psi_a / h_a);
+            drho_dt[id_a]    = drho_eq;
+        }
+    };
+
+    template<
+        class Tvec,
+        template<class> class SPHKernel,
+        shamrock::sph::mhd::MHDType mhd_mode,
+        shammodels::TensileCorrection tensile_corr_mode,
+        shammodels::MHDDensityWeighting density_weighting,
+        class Edges>
+    void update_derivs_mhd_impl(Edges &edges, bool do_nimhd, bool eta_fields, bool do_MHD_debug) {
+
+        using Tscal = shambase::VecComponent<Tvec>;
+
+        const Tscal pmass     = edges.gpart_mass.data;
+        const Tscal mu_0      = edges.mu_0.data;
+        const Tscal sigma_mhd = edges.sigma_mhd.data;
+        const Tscal alpha_B   = edges.alpha_B.data;
+        const Tscal etaO      = edges.eta_o_const.data;
+        const Tscal etaH      = edges.eta_h_const.data;
+        const Tscal etaAD     = edges.eta_ad_const.data;
+
+        // sigma_mhd = 0 disables the divergence cleaning entirely.
+        const Tscal cleaning_fac = (sigma_mhd > 0) ? Tscal(1) : Tscal(0);
+
+        sham::DeviceQueue &q = shamsys::instance::get_compute_scheduler().get_queue();
+
+        edges.part_counts.indexes.for_each([&](u64 id_patch, u32 obj_cnt) {
+            auto &xyz        = edges.xyz.get_spans().get(id_patch);
+            auto &vxyz       = edges.vxyz.get_spans().get(id_patch);
+            auto &hpart      = edges.hpart.get_spans().get(id_patch);
+            auto &omega      = edges.omega.get_spans().get(id_patch);
+            auto &cs         = edges.cs.get_spans().get(id_patch);
+            auto &pressure   = edges.pressure.get_spans().get(id_patch);
+            auto &B_on_rho   = edges.B_on_rho.get_spans().get(id_patch);
+            auto &psi_on_ch  = edges.psi_on_ch.get_spans().get(id_patch);
+            auto &axyz       = edges.axyz.get_spans().get(id_patch);
+            auto &duint      = edges.duint.get_spans().get(id_patch);
+            auto &dB_on_rho  = edges.dB_on_rho.get_spans().get(id_patch);
+            auto &dpsi_on_ch = edges.dpsi_on_ch.get_spans().get(id_patch);
+            auto &drho_dt    = edges.drho_dt.get_spans().get(id_patch);
+
+            const shamrock::tree::ObjectCache &pcache = edges.neigh_cache.get_cache(id_patch);
+
+            // optional spans: J only with nimhd, the eta fields only with per-particle etas, the
+            // debug fields only with MHD debug (named: sham::MultiRef binds lvalue references
+            // only)
+            auto opt_J            = get_opt_span<Tvec>(edges.J, id_patch);
+            auto opt_eta_o        = get_opt_span<Tscal>(edges.eta_o, id_patch);
+            auto opt_eta_h        = get_opt_span<Tscal>(edges.eta_h, id_patch);
+            auto opt_eta_ad       = get_opt_span<Tscal>(edges.eta_ad, id_patch);
+            auto opt_mag_pressure = get_opt_span<Tvec>(edges.mag_pressure, id_patch);
+            auto opt_mag_tension  = get_opt_span<Tvec>(edges.mag_tension, id_patch);
+            auto opt_gas_pressure = get_opt_span<Tvec>(edges.gas_pressure, id_patch);
+            auto opt_tensile_corr = get_opt_span<Tvec>(edges.tensile_corr, id_patch);
+            auto opt_psi_propag   = get_opt_span<Tscal>(edges.psi_propag, id_patch);
+            auto opt_psi_diff     = get_opt_span<Tscal>(edges.psi_diff, id_patch);
+            auto opt_psi_cons     = get_opt_span<Tscal>(edges.psi_cons, id_patch);
+            auto opt_u_mhd        = get_opt_span<Tscal>(edges.u_mhd, id_patch);
+
+            // axyz & du already contain the hydro terms, the MHD terms are added on top
+            sham::kernel_call(
+                q,
+                sham::MultiRef{
+                    pcache,
+                    xyz,
+                    vxyz,
+                    hpart,
+                    omega,
+                    cs,
+                    pressure,
+                    B_on_rho,
+                    psi_on_ch,
+                    opt_J,
+                    opt_eta_o,
+                    opt_eta_h,
+                    opt_eta_ad},
+                sham::MultiRef{
+                    axyz,
+                    duint,
+                    dB_on_rho,
+                    dpsi_on_ch,
+                    drho_dt,
+                    opt_mag_pressure,
+                    opt_mag_tension,
+                    opt_gas_pressure,
+                    opt_tensile_corr,
+                    opt_psi_propag,
+                    opt_psi_diff,
+                    opt_psi_cons,
+                    opt_u_mhd},
+                obj_cnt,
+                KernelUpdateDerivsMHD<
+                    Tvec,
+                    SPHKernel,
+                    mhd_mode,
+                    tensile_corr_mode,
+                    density_weighting>{
+                    pmass,
+                    sigma_mhd,
+                    cleaning_fac,
+                    alpha_B,
+                    mu_0,
+                    etaO,
+                    etaH,
+                    etaAD,
+                    eta_fields,
+                    do_nimhd,
+                    do_MHD_debug});
+        });
+    }
+
+} // namespace
+
+template<class Tvec, template<class> class SPHKernel>
+void shammodels::sph::modules::NodeUpdateDerivsMHD<Tvec, SPHKernel>::_impl_evaluate_internal() {
+
+    __shamrock_stack_entry();
+
+    using MHDType = shamrock::sph::mhd::MHDType;
+
+    auto edges = get_edges();
+
+    auto &part_counts_with_ghost = edges.part_counts_with_ghost.indexes;
+    auto &part_counts            = edges.part_counts.indexes;
+
+    check_opt_edge(edges.J, do_nimhd, "J");
+    check_opt_edge(edges.eta_o, eta_fields, "eta_o");
+    check_opt_edge(edges.eta_h, eta_fields, "eta_h");
+    check_opt_edge(edges.eta_ad, eta_fields, "eta_ad");
+    check_opt_edge(edges.mag_pressure, do_MHD_debug, "mag_pressure");
+    check_opt_edge(edges.mag_tension, do_MHD_debug, "mag_tension");
+    check_opt_edge(edges.gas_pressure, do_MHD_debug, "gas_pressure");
+    check_opt_edge(edges.tensile_corr, do_MHD_debug, "tensile_corr");
+    check_opt_edge(edges.psi_propag, do_MHD_debug, "psi_propag");
+    check_opt_edge(edges.psi_diff, do_MHD_debug, "psi_diff");
+    check_opt_edge(edges.psi_cons, do_MHD_debug, "psi_cons");
+    check_opt_edge(edges.u_mhd, do_MHD_debug, "u_mhd");
+
+    // check that all input edges have the particles with ghosts zones
+    edges.xyz.check_sizes(part_counts_with_ghost);
+    edges.vxyz.check_sizes(part_counts_with_ghost);
+    edges.hpart.check_sizes(part_counts_with_ghost);
+    edges.omega.check_sizes(part_counts_with_ghost);
+    edges.cs.check_sizes(part_counts_with_ghost);
+    edges.pressure.check_sizes(part_counts_with_ghost);
+    edges.B_on_rho.check_sizes(part_counts_with_ghost);
+    edges.psi_on_ch.check_sizes(part_counts_with_ghost);
+    edges.neigh_cache.check_sizes(part_counts);
+
+    auto check_opt_in = [&](auto &edge) {
+        if (edge.has_value()) {
+            edge.value().get().check_sizes(part_counts_with_ghost);
+        }
+    };
+    check_opt_in(edges.J);
+    check_opt_in(edges.eta_o);
+    check_opt_in(edges.eta_h);
+    check_opt_in(edges.eta_ad);
+
+    // ensure that the output edges are of size part_counts (output without ghosts zones)
+    edges.axyz.ensure_sizes(part_counts);
+    edges.duint.ensure_sizes(part_counts);
+    edges.dB_on_rho.ensure_sizes(part_counts);
+    edges.dpsi_on_ch.ensure_sizes(part_counts);
+    edges.drho_dt.ensure_sizes(part_counts);
+
+    auto ensure_opt_out = [&](auto &edge) {
+        if (edge.has_value()) {
+            edge.value().get().ensure_sizes(part_counts);
+        }
+    };
+    ensure_opt_out(edges.mag_pressure);
+    ensure_opt_out(edges.mag_tension);
+    ensure_opt_out(edges.gas_pressure);
+    ensure_opt_out(edges.tensile_corr);
+    ensure_opt_out(edges.psi_propag);
+    ensure_opt_out(edges.psi_diff);
+    ensure_opt_out(edges.psi_cons);
+    ensure_opt_out(edges.u_mhd);
+
+    // runtime config -> compile time kernel selection
+    auto dispatch_mode = [&](auto mode_tag) {
+        constexpr MHDType mhd_mode = decltype(mode_tag)::value;
+
+        dispatch_mhd_density_weighting(density_weighting, [&](auto weighting_tag) {
+            constexpr MHDDensityWeighting weighting = decltype(weighting_tag)::value;
+
+            if constexpr (
+                mhd_mode == MHDType::NonIdeal && weighting == MHDDensityWeighting::Geometric) {
+                // also rejected by MHDConfig::check_config, the kernels are not even instantiated
+                shambase::throw_unimplemented(
+                    "Geometric density weighting is not implemented for non-ideal MHD");
+            } else {
+                switch (tensile_corr_mode) {
+                case TensileCorrection::Borve:
+                    update_derivs_mhd_impl<
+                        Tvec,
+                        SPHKernel,
+                        mhd_mode,
+                        TensileCorrection::Borve,
+                        weighting>(edges, do_nimhd, eta_fields, do_MHD_debug);
+                    return;
+                case TensileCorrection::PhantomBetaSwitch:
+                    update_derivs_mhd_impl<
+                        Tvec,
+                        SPHKernel,
+                        mhd_mode,
+                        TensileCorrection::PhantomBetaSwitch,
+                        weighting>(edges, do_nimhd, eta_fields, do_MHD_debug);
+                    return;
+                }
+                shambase::throw_unimplemented();
+            }
+        });
+    };
+
+    switch (mhd_mode) {
+    case MHDType::Ideal: dispatch_mode(std::integral_constant<MHDType, MHDType::Ideal>{}); return;
+    case MHDType::NonIdeal:
+        dispatch_mode(std::integral_constant<MHDType, MHDType::NonIdeal>{});
+        return;
+    }
+    shambase::throw_unimplemented();
+}
+
+using namespace shammath;
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, M4>;
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, M6>;
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, M8>;
+
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, C2>;
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, C4>;
+template class shammodels::sph::modules::NodeUpdateDerivsMHD<f64_3, C6>;

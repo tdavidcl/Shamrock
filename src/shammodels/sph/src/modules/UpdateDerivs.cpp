@@ -37,6 +37,7 @@
 #include "shammodels/sph/modules/NodeUpdateDerivsConstantAVMHD.hpp"
 #include "shammodels/sph/modules/NodeUpdateDerivsConstantDiscAV.hpp"
 #include "shammodels/sph/modules/NodeUpdateDerivsConstantDiscAVMHD.hpp"
+#include "shammodels/sph/modules/NodeUpdateDerivsMHD.hpp"
 #include "shammodels/sph/modules/NodeUpdateDerivsMonofluidTVA.hpp"
 #include "shammodels/sph/modules/NodeUpdateDerivsVaryingAlphaAV.hpp"
 #include "shammodels/sph/modules/NodeUpdateDerivsVaryingAlphaAVDustTVA.hpp"
@@ -53,244 +54,6 @@
 #include "shamsolvergraph/edge/IDataEdge.hpp"
 #include <memory>
 #include <vector>
-
-namespace {
-
-    /**
-     * @brief Optional read-only DeviceBuffer usable as an element of a `sham::MultiRef`.
-     *
-     * Yields a nullptr (and registers no dependency) when empty. `sham::MultiRefOpt` only holds
-     * DeviceBuffers, so it cannot be combined with the neighbour cache in the same `MultiRef`.
-     */
-    template<class T>
-    struct OptionalReadBuf {
-        shambase::opt_ref<sham::DeviceBuffer<T>> buf;
-
-        const T *get_read_access(sham::EventList &depends_list) {
-            if (!buf.has_value()) {
-                return nullptr;
-            }
-            return buf.value().get().get_read_access(depends_list);
-        }
-
-        void complete_event_state(sycl::event e) {
-            if (buf.has_value()) {
-                buf.value().get().complete_event_state(e);
-            }
-        }
-    };
-
-    /**
-     * @brief Kernel adding the pure MHD terms to the derivatives of particle id_a, for one
-     * compile time combination of MHD flavour, tensile correction & density weighting
-     *
-     * J, the eta fields and the debug fields are null pointers when their runtime switch is off.
-     */
-    template<
-        class Tvec,
-        template<class> class SPHKernel,
-        shamrock::sph::mhd::MHDType mhd_mode,
-        shammodels::TensileCorrection tensile_corr_mode,
-        shammodels::MHDDensityWeighting density_weighting>
-    struct KernelUpdateDerivsMHD {
-        using Tscal             = shambase::VecComponent<Tvec>;
-        using Kernel            = SPHKernel<Tscal>;
-        using TensileCorrection = shammodels::TensileCorrection;
-
-        Tscal pmass;
-        Tscal sigma_mhd;
-        Tscal cleaning_fac;
-        Tscal alpha_B;
-        Tscal mu_0;
-        Tscal etaO;
-        Tscal etaH;
-        Tscal etaAD;
-        bool eta_fields;
-        bool do_nimhd;
-        bool do_MHD_debug;
-
-        inline void operator()(
-            unsigned int id_a,
-            shamrock::tree::ObjectCache::ptrs_read ploop_ptrs,
-            const Tvec *__restrict xyz,
-            const Tvec *__restrict vxyz,
-            const Tscal *__restrict hpart,
-            const Tscal *__restrict omega,
-            const Tscal *__restrict cs,
-            const Tscal *__restrict pressure,
-            const Tvec *__restrict B_on_rho,
-            const Tscal *__restrict psi_on_ch,
-            const Tvec *__restrict J_field,       // nullptr if !do_nimhd
-            const Tscal *__restrict eta_o_field,  // nullptr if !eta_fields
-            const Tscal *__restrict eta_h_field,  // nullptr if !eta_fields
-            const Tscal *__restrict eta_ad_field, // nullptr if !eta_fields
-            Tvec *__restrict axyz,
-            Tscal *__restrict du,
-            Tvec *__restrict dB_on_rho,
-            Tscal *__restrict dpsi_on_ch,
-            Tscal *__restrict drho_dt,
-            Tvec *__restrict mag_pressure,   // nullptr if !do_MHD_debug
-            Tvec *__restrict mag_tension,    // nullptr if !do_MHD_debug
-            Tvec *__restrict gas_pressure,   // nullptr if !do_MHD_debug
-            Tvec *__restrict tensile_corr,   // nullptr if !do_MHD_debug
-            Tscal *__restrict psi_propag,    // nullptr if !do_MHD_debug
-            Tscal *__restrict psi_diff,      // nullptr if !do_MHD_debug
-            Tscal *__restrict psi_cons,      // nullptr if !do_MHD_debug
-            Tscal *__restrict u_mhd) const { // nullptr if !do_MHD_debug
-            using namespace shamrock::sph;
-
-            shamrock::tree::ObjectCacheIterator particle_looper(ploop_ptrs);
-
-            constexpr Tscal Rker2 = Kernel::Rkern * Kernel::Rkern;
-
-            Tscal h_a     = hpart[id_a];
-            Tvec xyz_a    = xyz[id_a];
-            Tvec vxyz_a   = vxyz[id_a];
-            Tscal cs_a    = cs[id_a];
-            Tscal omega_a = omega[id_a];
-
-            Tvec J_a = (do_nimhd) ? J_field[id_a] : Tvec{0, 0, 0};
-
-            Tscal etaO_a  = (eta_fields) ? eta_o_field[id_a] : etaO;
-            Tscal etaH_a  = (eta_fields) ? eta_h_field[id_a] : etaH;
-            Tscal etaAD_a = (eta_fields) ? eta_ad_field[id_a] : etaAD;
-
-            Tscal rho_a    = rho_h(pmass, h_a, Kernel::hfactd);
-            Tscal rho_a_sq = rho_a * rho_a;
-
-            Tvec B_a         = B_on_rho[id_a] * rho_a;
-            Tscal v_alfven_a = sycl::sqrt(sycl::dot(B_a, B_a) / (mu_0 * rho_a));
-            Tscal v_shock_a  = sycl::sqrt(cs_a * cs_a + v_alfven_a * v_alfven_a);
-            Tscal psi_a      = cleaning_fac * psi_on_ch[id_a] * v_shock_a;
-
-            // prefactor of the tensile instability correction, Bhat_a = factor * B_a
-            // compile time selection
-            Tscal tensile_corr_factor_a;
-            if constexpr (tensile_corr_mode == TensileCorrection::PhantomBetaSwitch) {
-                tensile_corr_factor_a = shamrock::sph::mhd::tensile_corr_factor_beta_switch(
-                    pressure[id_a], B_a, mu_0);
-            } else {
-                tensile_corr_factor_a = shamrock::sph::mhd::tensile_corr_factor_borve<Tscal>();
-            }
-
-            Tvec force_mhd{0, 0, 0};
-            Tscal tmpdU_mhd = 0;
-            Tvec magnetic_eq{0, 0, 0};
-            Tscal psi_eq  = 0;
-            Tscal drho_eq = 0;
-
-            Tvec mag_pressure_term{0, 0, 0};
-            Tvec mag_tension_term{0, 0, 0};
-            Tvec tensile_corr_term{0, 0, 0};
-            Tscal psi_propag_term = 0;
-            Tscal psi_diff_term   = 0;
-            Tscal psi_cons_term   = 0;
-
-            particle_looper.for_each_object(id_a, [&](u32 id_b) {
-                Tvec dr    = xyz_a - xyz[id_b];
-                Tscal rab2 = sycl::dot(dr, dr);
-                Tscal h_b  = hpart[id_b];
-
-                if (rab2 > h_a * h_a * Rker2 && rab2 > h_b * h_b * Rker2) {
-                    return;
-                }
-
-                Tvec vxyz_b   = vxyz[id_b];
-                Tscal omega_b = omega[id_b];
-                Tscal cs_b    = cs[id_b];
-                Tscal rab     = sycl::sqrt(rab2);
-
-                Tvec J_b = (do_nimhd) ? J_field[id_b] : Tvec{0, 0, 0};
-
-                Tscal etaO_b  = (eta_fields) ? eta_o_field[id_b] : etaO;
-                Tscal etaH_b  = (eta_fields) ? eta_h_field[id_b] : etaH;
-                Tscal etaAD_b = (eta_fields) ? eta_ad_field[id_b] : etaAD;
-
-                Tscal rho_b      = rho_h(pmass, h_b, Kernel::hfactd);
-                Tvec B_b         = B_on_rho[id_b] * rho_b;
-                Tscal v_alfven_b = sycl::sqrt(sycl::dot(B_b, B_b) / (mu_0 * rho_b));
-                Tscal v_shock_b  = sycl::sqrt(cs_b * cs_b + v_alfven_b * v_alfven_b);
-                Tscal psi_b      = cleaning_fac * psi_on_ch[id_b] * v_shock_b;
-
-                Tscal Fab_a = Kernel::dW_3d(rab, h_a);
-                Tscal Fab_b = Kernel::dW_3d(rab, h_b);
-
-                shamrock::sph::mhd::
-                    add_to_derivs_spmhd<Kernel, Tvec, Tscal, mhd_mode, density_weighting>(
-                        pmass,
-                        dr,
-                        rab,
-                        rho_a,
-                        rho_a_sq,
-                        rho_b,
-                        omega_a,
-                        omega_b,
-                        Fab_a,
-                        Fab_b,
-                        vxyz_a,
-                        vxyz_b,
-                        cs_a,
-                        cs_b,
-                        h_a,
-                        h_b,
-                        alpha_B,
-                        B_a,
-                        B_b,
-                        J_a,
-                        J_b,
-                        psi_a,
-                        psi_b,
-                        mu_0,
-                        sigma_mhd,
-                        tensile_corr_factor_a,
-                        etaO_a,
-                        etaH_a,
-                        etaAD_a,
-                        etaO_b,
-                        etaH_b,
-                        etaAD_b,
-                        force_mhd,
-                        tmpdU_mhd,
-                        magnetic_eq,
-                        psi_eq,
-                        drho_eq,
-                        mag_pressure_term,
-                        mag_tension_term,
-                        tensile_corr_term,
-                        psi_propag_term,
-                        psi_diff_term,
-                        psi_cons_term);
-            });
-
-            if (do_nimhd) {
-                // only add once per particle
-                Tscal u_NI = shamrock::sph::mhd::u_ni_heating<Tvec, Tscal, mhd_mode>(
-                    B_a, J_a, rho_a, etaO_a, etaH_a, etaAD_a, mu_0);
-                tmpdU_mhd += u_NI;
-            }
-
-            if (do_MHD_debug) {
-                // at this point axyz only contains the hydro terms (gas pressure + AV)
-                gas_pressure[id_a] = axyz[id_a];
-                mag_pressure[id_a] = mag_pressure_term;
-                mag_tension[id_a]  = mag_tension_term;
-                tensile_corr[id_a] = tensile_corr_term;
-                psi_propag[id_a]   = cleaning_fac * psi_propag_term;
-                psi_diff[id_a]     = psi_diff_term;
-                psi_cons[id_a]     = -sigma_mhd * psi_a / h_a;
-                u_mhd[id_a]        = tmpdU_mhd;
-            }
-
-            axyz[id_a] += force_mhd;
-            du[id_a] += tmpdU_mhd;
-            dB_on_rho[id_a] = magnetic_eq;
-            // damping -psi/(ch tau), tau = h/(sigma ch) (Tricco & Price 2012)
-            dpsi_on_ch[id_a] = cleaning_fac * (psi_eq - sigma_mhd * psi_a / h_a);
-            drho_dt[id_a]    = drho_eq;
-        }
-    };
-
-} // namespace
 
 template<class Tvec, template<class> class SPHKernel>
 void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs(Tscal dt_hydro) {
@@ -1028,7 +791,8 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_disc
 
 template<class Tvec, template<class> class SPHKernel>
 void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_mhd(IdealMHD cfg) {
-    dispatch_update_derivs_mhd_impl<shamrock::sph::mhd::MHDType::Ideal>(
+    update_derivs_mhd_impl(
+        shamrock::sph::mhd::MHDType::Ideal,
         cfg.sigma_mhd,
         cfg.alpha_B,
         /*etaO=*/Tscal(0),
@@ -1041,7 +805,8 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_mhd(
 
 template<class Tvec, template<class> class SPHKernel>
 void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_nimhd(NonIdealMHD cfg) {
-    dispatch_update_derivs_mhd_impl<shamrock::sph::mhd::MHDType::NonIdeal>(
+    update_derivs_mhd_impl(
+        shamrock::sph::mhd::MHDType::NonIdeal,
         cfg.sigma_mhd,
         cfg.alpha_B,
         cfg.etaO,
@@ -1053,8 +818,8 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_nimh
 }
 
 template<class Tvec, template<class> class SPHKernel>
-template<shamrock::sph::mhd::MHDType mhd_mode>
-void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::dispatch_update_derivs_mhd_impl(
+void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_mhd_impl(
+    shamrock::sph::mhd::MHDType mhd_mode,
     Tscal sigma_mhd,
     Tscal alpha_B,
     Tscal etaO,
@@ -1064,208 +829,164 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::dispatch_update_de
     TensileCorrection tensile_corr,
     MHDDensityWeighting density_weighting) {
 
-    dispatch_mhd_density_weighting(density_weighting, [&](auto weighting_tag) {
-        constexpr MHDDensityWeighting weighting = decltype(weighting_tag)::value;
-
-        if constexpr (
-            mhd_mode == shamrock::sph::mhd::MHDType::NonIdeal
-            && weighting == MHDDensityWeighting::Geometric) {
-            // also rejected by MHDConfig::check_config, the kernels are not even instantiated
-            shambase::throw_unimplemented(
-                "Geometric density weighting is not implemented for non-ideal MHD");
-        } else {
-            switch (tensile_corr) {
-            case TensileCorrection::Borve:
-                update_derivs_mhd_impl<mhd_mode, TensileCorrection::Borve, weighting>(
-                    sigma_mhd, alpha_B, etaO, etaH, etaAD, eta_fields);
-                return;
-            case TensileCorrection::PhantomBetaSwitch:
-                update_derivs_mhd_impl<mhd_mode, TensileCorrection::PhantomBetaSwitch, weighting>(
-                    sigma_mhd, alpha_B, etaO, etaH, etaAD, eta_fields);
-                return;
-            }
-            shambase::throw_unimplemented();
-        }
-    });
-}
-
-template<class Tvec, template<class> class SPHKernel>
-template<
-    shamrock::sph::mhd::MHDType mhd_mode,
-    shammodels::TensileCorrection tensile_corr_mode,
-    shammodels::MHDDensityWeighting density_weighting>
-void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_mhd_impl(
-    Tscal sigma_mhd, Tscal alpha_B, Tscal etaO, Tscal etaH, Tscal etaAD, bool eta_fields) {
-
     StackEntry stack_loc{};
 
     using namespace shamrock;
     using namespace shamrock::patch;
+    using shamrock::solvergraph::FieldRefs;
+    using shamrock::solvergraph::IDataEdge;
 
     PatchDataLayerLayout &pdl = scheduler().pdl_old();
 
-    const u32 ixyz        = pdl.get_field_idx<Tvec>("xyz");
-    const u32 ivxyz       = pdl.get_field_idx<Tvec>("vxyz");
-    const u32 iaxyz       = pdl.get_field_idx<Tvec>("axyz");
-    const u32 iuint       = pdl.get_field_idx<Tscal>("uint");
-    const u32 iduint      = pdl.get_field_idx<Tscal>("duint");
-    const u32 ihpart      = pdl.get_field_idx<Tscal>("hpart");
-    const u32 iB_on_rho   = pdl.get_field_idx<Tvec>("B/rho");
-    const u32 idB_on_rho  = pdl.get_field_idx<Tvec>("dB/rho");
-    const u32 ipsi_on_ch  = pdl.get_field_idx<Tscal>("psi/ch");
-    const u32 idpsi_on_ch = pdl.get_field_idx<Tscal>("dpsi/ch");
-    const u32 idrho_dt    = pdl.get_field_idx<Tscal>("drho/dt");
-
-    bool do_MHD_debug       = solver_config.do_MHD_debug();
-    const u32 imag_pressure = (do_MHD_debug) ? pdl.get_field_idx<Tvec>("mag_pressure") : -1;
-    const u32 imag_tension  = (do_MHD_debug) ? pdl.get_field_idx<Tvec>("mag_tension") : -1;
-    const u32 igas_pressure = (do_MHD_debug) ? pdl.get_field_idx<Tvec>("gas_pressure") : -1;
-    const u32 itensile_corr = (do_MHD_debug) ? pdl.get_field_idx<Tvec>("tensile_corr") : -1;
-    const u32 ipsi_propag   = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("psi_propag") : -1;
-    const u32 ipsi_diff     = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("psi_diff") : -1;
-    const u32 ipsi_cons     = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("psi_cons") : -1;
-    const u32 iu_mhd        = (do_MHD_debug) ? pdl.get_field_idx<Tscal>("u_mhd") : -1;
-
-    Tscal const mu_0 = solver_config.get_constant_mu_0();
+    bool do_MHD_debug = solver_config.do_MHD_debug();
+    bool do_nimhd     = solver_config.do_nimhd();
 
     shamrock::patch::PatchDataLayerLayout &ghost_layout
         = shambase::get_check_ref(storage.ghost_layout.get());
-    u32 ihpart_interf     = ghost_layout.get_field_idx<Tscal>("hpart");
-    u32 iuint_interf      = ghost_layout.get_field_idx<Tscal>("uint");
-    u32 ivxyz_interf      = ghost_layout.get_field_idx<Tvec>("vxyz");
-    u32 iomega_interf     = ghost_layout.get_field_idx<Tscal>("omega");
-    u32 iB_on_rho_interf  = ghost_layout.get_field_idx<Tvec>("B/rho");
-    u32 ipsi_on_ch_interf = ghost_layout.get_field_idx<Tscal>("psi/ch");
 
-    u32 ieta_o_interf  = (eta_fields) ? ghost_layout.get_field_idx<Tscal>("eta_o") : 0;
-    u32 ieta_h_interf  = (eta_fields) ? ghost_layout.get_field_idx<Tscal>("eta_h") : 0;
-    u32 ieta_ad_interf = (eta_fields) ? ghost_layout.get_field_idx<Tscal>("eta_ad") : 0;
-
-    bool do_nimhd = solver_config.do_nimhd();
-
-    auto &merged_xyzh                                 = storage.merged_xyzh.get();
-    shamrock::solvergraph::Field<Tscal> &omega        = shambase::get_check_ref(storage.omega);
     shambase::DistributedData<PatchDataLayer> &mpdats = storage.merged_patchdata_ghost.get();
 
-    scheduler().for_each_patchdata_nonempty([&](Patch cur_p, PatchDataLayer &pdat) {
-        PatchDataLayer &mpdat = mpdats.get(cur_p.id_patch);
+    shamrock::solvergraph::SolverGraph &solver_graph = storage.solver_graph;
 
-        sham::DeviceBuffer<Tvec> &buf_xyz
-            = merged_xyzh.get(cur_p.id_patch).template get_field_buf_ref<Tvec>(0);
-        sham::DeviceBuffer<Tvec> &buf_axyz   = pdat.get_field_buf_ref<Tvec>(iaxyz);
-        sham::DeviceBuffer<Tscal> &buf_duint = pdat.get_field_buf_ref<Tscal>(iduint);
-        sham::DeviceBuffer<Tvec> &buf_vxyz   = mpdat.get_field_buf_ref<Tvec>(ivxyz_interf);
-        sham::DeviceBuffer<Tscal> &buf_hpart = mpdat.get_field_buf_ref<Tscal>(ihpart_interf);
-        sham::DeviceBuffer<Tscal> &buf_omega = mpdat.get_field_buf_ref<Tscal>(iomega_interf);
-        sham::DeviceBuffer<Tscal> &buf_cs
-            = shambase::get_check_ref(storage.soundspeed).get_field(cur_p.id_patch).get_buf();
-        sham::DeviceBuffer<Tscal> &buf_pressure
-            = shambase::get_check_ref(storage.pressure).get_field(cur_p.id_patch).get_buf();
+    // refs to a field of the merged ghost layer
+    auto ghost_refs = [&](auto type_tag, const std::string &name, const std::string &tex) {
+        using T    = typename decltype(type_tag)::type;
+        u32 ifield = ghost_layout.get_field_idx<T>(name);
+        auto refs  = FieldRefs<T>::make_shared(name, tex);
+        refs->set_refs(mpdats.map<std::reference_wrapper<PatchDataField<T>>>(
+            [&](u64 id, PatchDataLayer &mpdat) {
+                return std::ref(mpdat.get_field<T>(ifield));
+            }));
+        return refs;
+    };
 
-        sham::DeviceBuffer<Tvec> &buf_dB_on_rho   = pdat.get_field_buf_ref<Tvec>(idB_on_rho);
-        sham::DeviceBuffer<Tscal> &buf_dpsi_on_ch = pdat.get_field_buf_ref<Tscal>(idpsi_on_ch);
-        sham::DeviceBuffer<Tscal> &buf_drho_dt    = pdat.get_field_buf_ref<Tscal>(idrho_dt);
+    // refs to a field of the patchdata (no ghosts)
+    auto pdat_refs = [&](auto type_tag, const std::string &name, const std::string &tex) {
+        using T    = typename decltype(type_tag)::type;
+        u32 ifield = pdl.get_field_idx<T>(name);
+        auto refs  = FieldRefs<T>::make_shared(name, tex);
+        shambase::DistributedData<std::reference_wrapper<PatchDataField<T>>> field_refs;
+        scheduler().for_each_patchdata_nonempty([&](Patch cur_p, PatchDataLayer &pdat) {
+            field_refs.add_obj(cur_p.id_patch, std::ref(pdat.get_field<T>(ifield)));
+        });
+        refs->set_refs(field_refs);
+        return refs;
+    };
 
-        sham::DeviceBuffer<Tvec> &buf_B_on_rho = mpdat.get_field_buf_ref<Tvec>(iB_on_rho_interf);
-        sham::DeviceBuffer<Tscal> &buf_psi_on_ch
-            = mpdat.get_field_buf_ref<Tscal>(ipsi_on_ch_interf);
+    auto make_scal = [](const std::string &name, const std::string &tex, Tscal value) {
+        auto edge  = IDataEdge<Tscal>::make_shared(name, tex);
+        edge->data = value;
+        return edge;
+    };
 
-        tree::ObjectCache &pcache
-            = shambase::get_check_ref(storage.neigh_cache).get_cache(cur_p.id_patch);
+    using tag_vec  = std::type_identity<Tvec>;
+    using tag_scal = std::type_identity<Tscal>;
 
-        sham::DeviceQueue &q = shamsys::instance::get_compute_scheduler().get_queue();
+    auto gpart_mass = solver_graph.get_edge_ptr<IDataEdge<Tscal>>("gpart_mass");
 
-        const Tscal pmass = solver_config.gpart_mass;
+    auto mu_0_edge      = make_scal("mu_0", "\\mu_0", solver_config.get_constant_mu_0());
+    auto sigma_mhd_edge = make_scal("sigma_mhd", "\\sigma_{\\rm mhd}", sigma_mhd);
+    auto alpha_B_edge   = make_scal("alpha_B", "\\alpha_B", alpha_B);
+    auto eta_o_const    = make_scal("etaO", "\\eta_O", etaO);
+    auto eta_h_const    = make_scal("etaH", "\\eta_H", etaH);
+    auto eta_ad_const   = make_scal("etaAD", "\\eta_{AD}", etaAD);
 
-        shamlog_debug_ln("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@", "");
-        shamlog_debug_sycl_ln("deriv kernel", "sigma_mhd  :", sigma_mhd);
-        shamlog_debug_sycl_ln("deriv kernel", "alpha_B    :", alpha_B);
-        shamlog_debug_sycl_ln("deriv kernel", "etaO       :", etaO);
-        shamlog_debug_sycl_ln("deriv kernel", "etaH       :", etaH);
-        shamlog_debug_sycl_ln("deriv kernel", "etaAD      :", etaAD);
-        shamlog_debug_ln("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@", "");
+    auto vxyz_refs      = ghost_refs(tag_vec{}, "vxyz", "v");
+    auto hpart_refs     = ghost_refs(tag_scal{}, "hpart", "h");
+    auto omega_refs     = ghost_refs(tag_scal{}, "omega", "\\Omega");
+    auto B_on_rho_refs  = ghost_refs(tag_vec{}, "B/rho", "B/\\rho");
+    auto psi_on_ch_refs = ghost_refs(tag_scal{}, "psi/ch", "\\psi/c_h");
 
-        // sigma_mhd = 0 disables the divergence cleaning entirely.
-        const Tscal cleaning_fac = (sigma_mhd > 0) ? Tscal(1) : Tscal(0);
+    auto axyz_refs       = solver_graph.get_edge_ptr<FieldRefs<Tvec>>("axyz");
+    auto duint_refs      = solver_graph.get_edge_ptr<FieldRefs<Tscal>>("duint");
+    auto dB_on_rho_refs  = solver_graph.get_edge_ptr<FieldRefs<Tvec>>("dB/rho");
+    auto dpsi_on_ch_refs = solver_graph.get_edge_ptr<FieldRefs<Tscal>>("dpsi/ch");
+    auto drho_dt_refs    = pdat_refs(tag_scal{}, "drho/dt", "d\\rho/dt");
 
-        // optional buffers: J only with nimhd, the eta fields only with per-particle etas, the
-        // debug fields only with MHD debug
-        OptionalReadBuf<Tvec> opt_J{
-            (do_nimhd)
-                ? sham::to_opt_ref(storage.MagCurrentJ_ghost.get().get(cur_p.id_patch).get_buf())
-                : sham::empty_buf_ref<Tvec>()};
+    using OptVec  = std::optional<std::shared_ptr<FieldRefs<Tvec>>>;
+    using OptScal = std::optional<std::shared_ptr<FieldRefs<Tscal>>>;
 
-        auto opt_eta = [&](u32 ifield) -> OptionalReadBuf<Tscal> {
-            if (eta_fields) {
-                return {sham::to_opt_ref(mpdat.get_field_buf_ref<Tscal>(ifield))};
-            }
-            return {sham::empty_buf_ref<Tscal>()};
-        };
-        // named: sham::MultiRef binds lvalue references only
-        OptionalReadBuf<Tscal> opt_eta_o  = opt_eta(ieta_o_interf);
-        OptionalReadBuf<Tscal> opt_eta_h  = opt_eta(ieta_h_interf);
-        OptionalReadBuf<Tscal> opt_eta_ad = opt_eta(ieta_ad_interf);
+    OptVec J_refs = std::nullopt;
+    if (do_nimhd) {
+        auto refs = FieldRefs<Tvec>::make_shared("J", "\\mathbf{J}");
+        refs->set_refs(storage.MagCurrentJ_ghost.get()
+                           .template map<std::reference_wrapper<PatchDataField<Tvec>>>(
+                               [&](u64 id, PatchDataField<Tvec> &J) {
+                                   return std::ref(J);
+                               }));
+        J_refs = refs;
+    }
 
-        auto opt_debug_vec = [&](u32 ifield) -> shambase::opt_ref<sham::DeviceBuffer<Tvec>> {
-            if (do_MHD_debug) {
-                return sham::to_opt_ref(pdat.get_field_buf_ref<Tvec>(ifield));
-            }
-            return sham::empty_buf_ref<Tvec>();
-        };
-        auto opt_debug_scal = [&](u32 ifield) -> shambase::opt_ref<sham::DeviceBuffer<Tscal>> {
-            if (do_MHD_debug) {
-                return sham::to_opt_ref(pdat.get_field_buf_ref<Tscal>(ifield));
-            }
-            return sham::empty_buf_ref<Tscal>();
-        };
+    OptScal eta_o_refs  = std::nullopt;
+    OptScal eta_h_refs  = std::nullopt;
+    OptScal eta_ad_refs = std::nullopt;
+    if (eta_fields) {
+        eta_o_refs  = ghost_refs(tag_scal{}, "eta_o", "\\eta_O");
+        eta_h_refs  = ghost_refs(tag_scal{}, "eta_h", "\\eta_H");
+        eta_ad_refs = ghost_refs(tag_scal{}, "eta_ad", "\\eta_{AD}");
+    }
 
-        // axyz & du already contain the hydro terms, the MHD terms are added on top
-        sham::kernel_call(
-            q,
-            sham::MultiRef{
-                pcache,
-                buf_xyz,
-                buf_vxyz,
-                buf_hpart,
-                buf_omega,
-                buf_cs,
-                buf_pressure,
-                buf_B_on_rho,
-                buf_psi_on_ch,
-                opt_J,
-                opt_eta_o,
-                opt_eta_h,
-                opt_eta_ad},
-            sham::MultiRefOpt{
-                buf_axyz,
-                buf_duint,
-                buf_dB_on_rho,
-                buf_dpsi_on_ch,
-                buf_drho_dt,
-                opt_debug_vec(imag_pressure),
-                opt_debug_vec(imag_tension),
-                opt_debug_vec(igas_pressure),
-                opt_debug_vec(itensile_corr),
-                opt_debug_scal(ipsi_propag),
-                opt_debug_scal(ipsi_diff),
-                opt_debug_scal(ipsi_cons),
-                opt_debug_scal(iu_mhd)},
-            pdat.get_obj_cnt(),
-            KernelUpdateDerivsMHD<Tvec, SPHKernel, mhd_mode, tensile_corr_mode, density_weighting>{
-                pmass,
-                sigma_mhd,
-                cleaning_fac,
-                alpha_B,
-                mu_0,
-                etaO,
-                etaH,
-                etaAD,
-                eta_fields,
-                do_nimhd,
-                do_MHD_debug});
-    });
+    OptVec mag_pressure_refs = std::nullopt;
+    OptVec mag_tension_refs  = std::nullopt;
+    OptVec gas_pressure_refs = std::nullopt;
+    OptVec tensile_corr_refs = std::nullopt;
+    OptScal psi_propag_refs  = std::nullopt;
+    OptScal psi_diff_refs    = std::nullopt;
+    OptScal psi_cons_refs    = std::nullopt;
+    OptScal u_mhd_refs       = std::nullopt;
+    if (do_MHD_debug) {
+        mag_pressure_refs = pdat_refs(tag_vec{}, "mag_pressure", "mag_pressure");
+        mag_tension_refs  = pdat_refs(tag_vec{}, "mag_tension", "mag_tension");
+        gas_pressure_refs = pdat_refs(tag_vec{}, "gas_pressure", "gas_pressure");
+        tensile_corr_refs = pdat_refs(tag_vec{}, "tensile_corr", "tensile_corr");
+        psi_propag_refs   = pdat_refs(tag_scal{}, "psi_propag", "psi_propag");
+        psi_diff_refs     = pdat_refs(tag_scal{}, "psi_diff", "psi_diff");
+        psi_cons_refs     = pdat_refs(tag_scal{}, "psi_cons", "psi_cons");
+        u_mhd_refs        = pdat_refs(tag_scal{}, "u_mhd", "u_mhd");
+    }
 
-    // storage.MagCurrentJ.reset();
+    std::shared_ptr<NodeUpdateDerivsMHD<Tvec, SPHKernel>> node
+        = std::make_shared<NodeUpdateDerivsMHD<Tvec, SPHKernel>>(
+            mhd_mode, tensile_corr, density_weighting, do_nimhd, eta_fields, do_MHD_debug);
+    {
+        node->set_edges(
+            gpart_mass,
+            mu_0_edge,
+            sigma_mhd_edge,
+            alpha_B_edge,
+            eta_o_const,
+            eta_h_const,
+            eta_ad_const,
+            storage.part_counts,
+            storage.part_counts_with_ghost,
+            storage.positions_with_ghosts,
+            vxyz_refs,
+            hpart_refs,
+            omega_refs,
+            storage.soundspeed,
+            storage.pressure,
+            B_on_rho_refs,
+            psi_on_ch_refs,
+            storage.neigh_cache,
+            J_refs,
+            eta_o_refs,
+            eta_h_refs,
+            eta_ad_refs,
+            axyz_refs,
+            duint_refs,
+            dB_on_rho_refs,
+            dpsi_on_ch_refs,
+            drho_dt_refs,
+            mag_pressure_refs,
+            mag_tension_refs,
+            gas_pressure_refs,
+            tensile_corr_refs,
+            psi_propag_refs,
+            psi_diff_refs,
+            psi_cons_refs,
+            u_mhd_refs);
+    }
+    node->evaluate();
 }
 
 template<class Tvec, template<class> class SPHKernel>
