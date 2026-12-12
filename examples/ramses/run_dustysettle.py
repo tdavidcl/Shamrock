@@ -147,9 +147,9 @@ mrn_distribution = DustMRNDistribution(
     codeu, mrn_pow, mrn_cutoff_si, grain_size_si_edges, rho_grains_si_edges
 )
 
-# box [0, Lxy]^2 x [0, Lz], with the midplane at z0 = Lz / 2 (the Ramses grid starts at the origin)
+# box [0, Lxy]^2 x [-Lz / 2, Lz / 2], centered on the midplane with the grid coordinate offset
+# (the Ramses integer grid starts at the origin)
 Lz = 2 * box_H_count * H
-z0 = Lz / 2
 dx = Lz / nz
 Lxy = nxy * dx
 
@@ -421,7 +421,8 @@ cfg.set_drag_mode_irk1(False)
 for j in range(ndust):
     cfg.set_alpha_values(1.0 / ts[j])
 
-cfg.add_ext_force_vertical_disc_potential(central_mass=central_mass, R0=R0, z0=z0)
+cfg.set_grid_coord_offset((0.0, 0.0, -Lz / 2))
+cfg.add_ext_force_vertical_disc_potential(central_mass=central_mass, R0=R0)
 
 for axis in ["x", "y", "z"]:
     cfg.set_boundary_condition(axis, "periodic")
@@ -436,7 +437,7 @@ model.make_base_grid(
 
 def zc(rmin, rmax):
     """height of the cell center above the midplane"""
-    return 0.5 * (rmin[2] + rmax[2]) - z0
+    return 0.5 * (rmin[2] + rmax[2])
 
 
 def rho_map(rmin, rmax):
