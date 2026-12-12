@@ -112,9 +112,10 @@ namespace shammodels::zeus {
             std::pair<TgridVec, TgridVec> block_coords, u32 lid) {
             using Block = typename Solver::Config::AMRBlock;
             auto tmp    = Block::utils_get_cell_coords(block_coords, lid);
-            tmp.first *= solver.solver_config.grid_coord_to_pos_fact;
-            tmp.second *= solver.solver_config.grid_coord_to_pos_fact;
-            return tmp;
+            Tscal fact  = solver.solver_config.grid_coord_to_pos_fact;
+            return {
+                tmp.first.template convert<Tscal>() * fact,
+                tmp.second.template convert<Tscal>() * fact};
         }
     };
 
