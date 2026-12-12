@@ -61,7 +61,6 @@ mpl.rcParams.update(
 # same blue and orange as the other figures (fig_coupling_a)
 color_box = "#2a78d6"
 color_track = "#eb6834"
-color_eps = "0.2"
 
 nside = int(os.environ.get("NSIDE", "16"))
 ndust = int(os.environ.get("NDUST", "20"))
@@ -91,7 +90,9 @@ for f in cfl_factors:
     mass = np.load(folder + "mass_conservation.npz")
 
     dt_cfl.append(np.median(np.diff(t)) / t_coag)
-    err_eps.append(np.max(np.abs(eps_sham - eps_coala) / np.sum(eps_coala, axis=1, keepdims=True)))
+    err_eps.append(
+        np.max(np.abs(eps_sham - eps_coala) / np.sum(eps_coala, axis=1, keepdims=True))
+    )
     err_mass_box.append(np.max(np.abs(mass["rel_err_box"])))
     err_mass_track.append(np.max(np.abs(mass["rel_err_part_sham"][:, 0])))
 
@@ -117,58 +118,55 @@ for name in ["max_eps_err", "max_mass_err_box", "max_mass_err_max_dv_particle"]:
 # %%
 # Plot
 # ------------------------------------------
+#
+# Top: error with respect to Coala. Bottom: dust mass conservation error.
 
 os.makedirs(out_folder, exist_ok=True)
 
-fig, ax = plt.subplots(figsize=(3.4, 3.4), layout="constrained", dpi=250)
+fig = plt.figure(figsize=(3.4, 3.4), layout="constrained", dpi=250)
+ax_eps, ax_mass = fig.subplots(2, 1, sharex=True)
 
-ax.plot(
+ax_eps.plot(
     dt_cfl,
     err_eps,
-    color=color_eps,
+    color=color_track,
     marker="o",
     markersize=4,
-    label=r"$\max_j |\Delta\epsilon_j|/\Sigma_j\epsilon_j$, max $|\Delta v|$ particle "
-    + f"(order {order(err_eps):.1f})",
+    label=rf"max $|\Delta v|$ particle (order {order(err_eps):.1f})",
 )
-ax.plot(
+ax_eps.set_ylabel(r"$\max_{t,j} |\Delta\epsilon_j|/\Sigma_j\epsilon_j$")
+
+ax_mass.plot(
     dt_cfl,
     err_mass_box,
     color=color_box,
     marker="s",
     markersize=4,
-    label=r"$|M_d(t)/M_d(t=0) - 1|$, whole box " + f"(order {order(err_mass_box):.1f})",
+    label=f"whole box (order {order(err_mass_box):.1f})",
 )
-ax.plot(
+ax_mass.plot(
     dt_cfl,
     err_mass_track,
     color=color_track,
-    marker="^",
+    marker="o",
     markersize=4,
-    label=r"$|M_d(t)/M_d(t=0) - 1|$, max $|\Delta v|$ particle "
-    + f"(order {order(err_mass_track):.1f})",
+    label=rf"max $|\Delta v|$ particle (order {order(err_mass_track):.1f})",
 )
+ax_mass.set_ylabel(r"$\max_t |M_d(t)/M_d(t=0) - 1|$")
 
-# reference slopes, through the smallest time step of the whole box error
-x_ref = np.array([dt_cfl.min(), dt_cfl.max()])
-for p, ls in [(1, ":"), (2, "-.")]:
-    ax.plot(
-        x_ref,
-        err_mass_box[-1] * (x_ref / dt_cfl.min()) ** p,
-        color="0.5",
-        linestyle=ls,
-        linewidth=0.8,
-        label=rf"$\propto \Delta t_{{\rm cfl}}^{p}$",
-    )
+for ax in [ax_eps, ax_mass]:
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+ax_eps.legend(loc="lower right")
+# room above the curves for the legend
+ax_mass.set_ylim(0.5 * min(err_mass_box), 3 * max(err_mass_track))
+ax_mass.legend(loc="upper left")
 
-ax.set_xscale("log")
-ax.set_yscale("log")
-ax.set_xlabel(r"$\Delta t_{\rm cfl} / t_{\rm coag}$")
+ax_mass.set_xlabel(r"$\Delta t_{\rm cfl} / t_{\rm coag}$")
 # ticks at the time steps of the runs
-ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
-ax.set_xticks(dt_cfl, [f"{x:.1e}" for x in dt_cfl])
-ax.set_ylabel(r"$\max_t$ (error)")
-fig.legend(loc="outside lower center", ncol=1)
+ax_mass.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+ax_mass.set_xticks(dt_cfl, [f"{x:.1e}" for x in dt_cfl])
+fig.align_ylabels()
 
 for ext in ["png", "pdf"]:
     plt.savefig(out_folder + f"cfl_convergence.{ext}")
