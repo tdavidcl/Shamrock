@@ -20,7 +20,7 @@ along z).
 
 Example (from build directory):
 ```bash
-NZ=256 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
+NZ=128 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
 ```
 """
 
@@ -96,8 +96,10 @@ grain_size_si_edges = np.logspace(-9, -2, ndust + 1)
 eps_floor = 1e-10  # dust to gas ratio floor, to avoid empty dust cells
 
 # Resolution (cells)
-nz = int(os.environ.get("NZ", "128"))
-nxy = 4  # the problem is 1D, keep only a few cells in x and y
+nz = int(os.environ.get("NZ", "64"))
+# The problem is 1D, but a thin column of blocks gives one patch per block, which is very
+# inefficient. A cubic box fits in a single patch.
+nxy = nz
 block_nside = 2  # cells per block side in the Ramses solver
 
 # Time, in units of the orbital period at R0
@@ -479,14 +481,14 @@ def get_profiles():
         return None
 
     if cell_z is None:
-        block_size = len(data["rho"]) // len(data["cell_min"])
-        cell_z = np.array(
-            [
-                zc(*model.get_cell_coords((tuple(map(int, cmin)), tuple(map(int, cmax))), lid))
-                for cmin, cmax in zip(data["cell_min"], data["cell_max"])
-                for lid in range(block_size)
-            ]
-        )
+        # all the blocks have the same size (no AMR), so the cell centers are the center of the
+        # first block's cells shifted by each block's position
+        cell_min = np.array(data["cell_min"])
+        block_size = len(data["rho"]) // len(cell_min)
+        b0 = (tuple(map(int, cell_min[0])), tuple(map(int, data["cell_max"][0])))
+        z_in_block0 = np.array([zc(*model.get_cell_coords(b0, lid)) for lid in range(block_size)])
+        block_shift_z = (cell_min[:, 2] - cell_min[0, 2]) * scale_fact
+        cell_z = (block_shift_z[:, None] + z_in_block0[None, :]).reshape(-1)
 
     rho = np.array(data["rho"])
     vz = np.array(data["rhovel"])[:, 2] / rho
