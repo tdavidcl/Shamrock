@@ -67,6 +67,7 @@
 #include "shammodels/sph/modules/ComputeCFLSinkSink.hpp"
 #include "shammodels/sph/modules/ComputeEos.hpp"
 #include "shammodels/sph/modules/ComputeEtaSemiConstant.hpp"
+#include "shammodels/sph/modules/ComputeGhostMargins.hpp"
 #include "shammodels/sph/modules/ComputeJ.hpp"
 #include "shammodels/sph/modules/ComputeLoadBalanceValue.hpp"
 #include "shammodels/sph/modules/ComputeLuminosity.hpp"
@@ -1871,11 +1872,33 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
     auto interface_infos      = std::make_shared<DDSharedScalar<InterfaceBuildInfos>>("", "");
     auto interface_id_table   = std::make_shared<DDSharedScalar<InterfaceIdTable>>("", "");
 
+    // optional edges of the per direction margins (lambda) codepath, left unset to use the
+    // uniform interaction radius
+    using Margins          = GhostMargins<Tvec>;
+    const bool use_margins = solver_config.has_ghost_per_direction_margins();
+
+    std::optional<std::shared_ptr<ScalarsEdge<Margins>>> margins             = std::nullopt;
+    std::optional<std::shared_ptr<PatchtreeFieldEdge<Margins>>> margins_tree = std::nullopt;
+    std::optional<std::shared_ptr<FieldRefs<Tscal>>> hpart                   = std::nullopt;
+
+    if (use_margins) {
+        margins      = std::make_shared<ScalarsEdge<Margins>>("", "");
+        margins_tree = std::make_shared<PatchtreeFieldEdge<Margins>>("", "");
+        hpart        = std::make_shared<FieldRefs<Tscal>>("", "");
+    }
+
     // ----------------------------------------------------------------------------------------
     // Nodes
     // ----------------------------------------------------------------------------------------
 
     std::vector<std::shared_ptr<INode>> build_ghost_cache_sequence;
+
+    if (use_margins) {
+        auto node = std::make_shared<modules::ComputeGhostMargins<Tvec>>(sched, h_evol_max, Rkern);
+        node->set_edges(
+            positions, *hpart, local_patch_boxes, patch_tree_edge, *margins, *margins_tree);
+        build_ghost_cache_sequence.push_back(node);
+    }
 
     std::visit(
         shambase::overloaded{
@@ -1887,6 +1910,8 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius_tree,
                     interact_radius,
                     local_patch_boxes,
+                    margins,
+                    margins_tree,
                     interface_infos);
                 build_ghost_cache_sequence.push_back(node);
             },
@@ -1898,6 +1923,8 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius_tree,
                     interact_radius,
                     local_patch_boxes,
+                    margins,
+                    margins_tree,
                     interface_infos);
                 build_ghost_cache_sequence.push_back(node);
             },
@@ -1911,6 +1938,8 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius,
                     local_patch_boxes,
                     shear_value,
+                    margins,
+                    margins_tree,
                     interface_infos);
                 build_ghost_cache_sequence.push_back(node);
             },
@@ -1950,8 +1979,9 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
         build_ghost_cache_sequence.push_back(filter_empty_patch_gz);
     }
 
-    auto build_id_table = std::make_shared<modules::BuildGhostInterfaceIdTable<Tvec>>();
-    build_id_table->set_edges(positions, interface_infos, interface_id_table);
+    auto build_id_table
+        = std::make_shared<modules::BuildGhostInterfaceIdTable<Tvec>>(h_evol_max, Rkern);
+    build_id_table->set_edges(positions, interface_infos, hpart, interface_id_table);
     build_ghost_cache_sequence.push_back(build_id_table);
 
     OperationSequence build_ghost_cache_seq(
@@ -1988,6 +2018,14 @@ void shammodels::sph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
         positions_refs.add_obj(p.id_patch, std::ref(pdat.get_field<Tvec>(0)));
     });
     positions->set_refs(positions_refs);
+
+    if (use_margins) {
+        DDPatchDataFieldRef<Tscal> hpart_refs = {};
+        sched.for_each_patchdata_nonempty([&](const Patch p, PatchDataLayer &pdat) {
+            hpart_refs.add_obj(p.id_patch, std::ref(pdat.get_field<Tscal>(ihpart)));
+        });
+        shambase::get_check_ref(*hpart).set_refs(hpart_refs);
+    }
 
     // ----------------------------------------------------------------------------------------
     // Evaluate

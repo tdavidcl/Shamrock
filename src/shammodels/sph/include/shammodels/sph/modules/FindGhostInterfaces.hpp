@@ -23,6 +23,7 @@
 #include "shammath/AABB.hpp"
 #include "shammath/CoordRange.hpp"
 #include "shammodels/sph/BasicSPHGhosts.hpp"
+#include "shammodels/sph/GhostMargins.hpp"
 #include "shamrock/solvergraph/DDSharedScalar.hpp"
 #include "shamrock/solvergraph/PatchtreeFieldEdge.hpp"
 #include "shamrock/solvergraph/ScalarEdge.hpp"
@@ -39,6 +40,10 @@
     X_RO(shamrock::solvergraph::ScalarsEdge<Tscal>, interact_radius)                               \
     X_RO(shamrock::solvergraph::ScalarsEdge<shammath::CoordRange<Tvec>>, local_patch_boxes)
 
+#define FIND_GHOST_INTERFACES_EDGES_IN_OPTIONAL(X_RO_OPTIONAL)                                     \
+    X_RO_OPTIONAL(shamrock::solvergraph::ScalarsEdge<GhostMargins<Tvec>>, margins)                 \
+    X_RO_OPTIONAL(shamrock::solvergraph::PatchtreeFieldEdge<GhostMargins<Tvec>>, margins_tree)
+
 #define FIND_GHOST_INTERFACES_EDGES_OUT(X_RW)                                                      \
     X_RW(shamrock::solvergraph::DDSharedScalar<InterfaceBuildInfos>, interface_infos)
 
@@ -53,7 +58,18 @@ namespace shammodels::sph::modules {
      *  - `interact_radius_tree` : max of `interact_radius` over each patch tree node
      *  - `interact_radius` : interaction radius of every (global) patch
      *  - `local_patch_boxes` : bounding box of every local patch, i.e. the interface senders
+     *  - `margins` (optional) : per direction margins lambda of every (global) patch
+     *  - `margins_tree` (optional) : componentwise max of `margins` over each patch tree node
      *  - `interface_infos` (output) : metadata of every interface (sender -> receiver)
+     *
+     * `margins` and `margins_tree` must be set together. Without them every patch is extended
+     * uniformly by its max interaction radius (`interact_radius`, `interact_radius_tree`). With
+     * them, a tree node N is kept for a sender S if the node box extended by
+     * max(lambda_N^-, lambda_S^+) toward lower coordinates and by max(lambda_N^+, lambda_S^-)
+     * toward higher ones (the sender margins change side) meets the sender box (group-group
+     * criterion), and the interface volume is the receiver box extended by max(lambda_R, l_S),
+     * l_S the max interaction radius of the sender (object-group criterion). If every particle
+     * has the same radius both paths give the same interfaces.
      *
      * @tparam Tvec position vector type
      */
@@ -63,8 +79,9 @@ namespace shammodels::sph::modules {
         using InterfaceBuildInfos = typename BasicSPHGhostHandler<Tvec>::InterfaceBuildInfos;
     };
 
-#define NODE_EDGES(X_RO, X_RW)                                                                     \
+#define NODE_EDGES(X_RO, X_RW, X_RO_OPTIONAL, X_RW_OPTIONAL)                                       \
     FIND_GHOST_INTERFACES_EDGES_IN(X_RO)                                                           \
+    FIND_GHOST_INTERFACES_EDGES_IN_OPTIONAL(X_RO_OPTIONAL)                                         \
     FIND_GHOST_INTERFACES_EDGES_OUT(X_RW)
 
     /**
@@ -78,7 +95,7 @@ namespace shammodels::sph::modules {
         public:
         FindGhostInterfacesFree() = default;
 
-        EXPAND_NODE_EDGES(NODE_EDGES)
+        EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 
         void _impl_evaluate_internal();
 
@@ -99,7 +116,7 @@ namespace shammodels::sph::modules {
         public:
         FindGhostInterfacesPeriodic() = default;
 
-        EXPAND_NODE_EDGES(NODE_EDGES)
+        EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 
         void _impl_evaluate_internal();
 
@@ -112,9 +129,10 @@ namespace shammodels::sph::modules {
 
 #undef NODE_EDGES
 
-#define NODE_EDGES(X_RO, X_RW)                                                                     \
+#define NODE_EDGES(X_RO, X_RW, X_RO_OPTIONAL, X_RW_OPTIONAL)                                       \
     FIND_GHOST_INTERFACES_EDGES_IN(X_RO)                                                           \
     X_RO(shamrock::solvergraph::IDataEdge<Tscal>, shear_value)                                     \
+    FIND_GHOST_INTERFACES_EDGES_IN_OPTIONAL(X_RO_OPTIONAL)                                         \
     FIND_GHOST_INTERFACES_EDGES_OUT(X_RW)
 
     /**
@@ -136,7 +154,7 @@ namespace shammodels::sph::modules {
         FindGhostInterfacesShearingPeriodic(i32_3 shear_base, i32_3 shear_dir, Tscal shear_speed)
             : shear_base(shear_base), shear_dir(shear_dir), shear_speed(shear_speed) {}
 
-        EXPAND_NODE_EDGES(NODE_EDGES)
+        EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 
         void _impl_evaluate_internal();
 
@@ -152,4 +170,5 @@ namespace shammodels::sph::modules {
 } // namespace shammodels::sph::modules
 
 #undef FIND_GHOST_INTERFACES_EDGES_IN
+#undef FIND_GHOST_INTERFACES_EDGES_IN_OPTIONAL
 #undef FIND_GHOST_INTERFACES_EDGES_OUT

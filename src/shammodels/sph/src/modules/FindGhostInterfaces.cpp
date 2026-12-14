@@ -157,6 +157,8 @@ int main(){
 #include "shammodels/sph/modules/FindGhostInterfaces.hpp"
 #include "shamrock/scheduler/SerialPatchTree.hpp"
 #include <functional>
+#include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -250,6 +252,104 @@ namespace {
         }
     }
 
+    /**
+     * @brief Ghost criteria used by the patch tree walk, either uniform (every patch extended by
+     * its max interaction radius) or per direction (patches extended by their margins lambda)
+     */
+    template<class Tvec>
+    class GhostWalkCriteria {
+        using Tscal   = shambase::VecComponent<Tvec>;
+        using Margins = shammodels::sph::GhostMargins<Tvec>;
+        using PtNode  = typename SerialPatchTree<Tvec>::PtNode;
+        using Range   = shammath::CoordRange<Tvec>;
+
+        const shambase::DistributedData<Tscal> &int_range_max;
+        const shambase::DistributedData<Margins> *margins = nullptr;
+
+        sycl::host_accessor<Tscal, 1, sycl::access_mode::read> acc_radius;
+        std::optional<sycl::host_accessor<Margins, 1, sycl::access_mode::read>> acc_margins;
+
+        public:
+        /// Per sender quantities used by the criteria
+        struct SenderInfo {
+            Tscal l_max;    ///< max interaction radius of the sender
+            Margins lambda; ///< margins of the sender (unused in uniform mode)
+        };
+
+        /// Volumes of an interface, in the receiver frame (before applying the sender offset)
+        struct ReceiverVolumes {
+            Range interf_ext; ///< receiver box extended so that it contains every sender ghost
+            Range recv_ext;   ///< receiver box extended by its own margins
+        };
+
+        template<class Edges>
+        explicit GhostWalkCriteria(Edges &edges)
+            : int_range_max(edges.interact_radius.values),
+              acc_radius(edges.interact_radius_tree.get_buf(), sycl::read_only) {
+
+            bool has_margins      = edges.margins.has_value();
+            bool has_margins_tree = edges.margins_tree.has_value();
+
+            if (has_margins != has_margins_tree) {
+                shambase::throw_with_loc<std::invalid_argument>(
+                    "the optional edges margins and margins_tree must be set together");
+            }
+
+            if (has_margins) {
+                margins = &edges.margins.value().get().values;
+                acc_margins.emplace(edges.margins_tree.value().get().get_buf(), sycl::read_only);
+            }
+        }
+
+        [[nodiscard]] inline bool use_margins() const { return margins != nullptr; }
+
+        [[nodiscard]] inline SenderInfo get_sender(u64 sender_id) const {
+            SenderInfo ret{int_range_max.get(sender_id), {}};
+            if (use_margins()) {
+                ret.lambda = margins->get(sender_id);
+            }
+            return ret;
+        }
+
+        /// Tree node box extended such that it can not meet the sender box if no patch below the
+        /// node interacts with the sender
+        [[nodiscard]] inline Range node_ext(
+            u64 tree_id, const PtNode &n, const SenderInfo &s) const {
+            if (!use_margins()) {
+                Tscal receiv_h_max = acc_radius[tree_id];
+                return Range{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+            }
+
+            // group-group criterion: extend the node box by the join of its margins and of the
+            // reflected (lower <-> upper) margins of the sender
+            Margins node_margins = (*acc_margins)[tree_id];
+            Tvec ext_lower       = sham::max(node_margins.lower, s.lambda.upper);
+            Tvec ext_upper       = sham::max(node_margins.upper, s.lambda.lower);
+            return Range{n.box_min - ext_lower, n.box_max + ext_upper};
+        }
+
+        /// Volumes of the interface from the sender to the receiver patch `id_found`
+        [[nodiscard]] inline ReceiverVolumes receiver(
+            u64 id_found, const PtNode &n, const SenderInfo &s) const {
+            Range recv_box{n.box_min, n.box_max};
+
+            if (!use_margins()) {
+                Range ext = recv_box.expand_all(int_range_max.get(id_found));
+                return {ext, ext};
+            }
+
+            // object-group criterion: a sender particle b can interact with the receiver only if
+            // it lies in the receiver box extended by max(receiver margins, l_b), and l_b <= l_S
+            Margins recv_margins = margins->get(id_found);
+            Tvec sender_l        = Tvec(s.l_max);
+            return {
+                Range{
+                    n.box_min - sham::max(recv_margins.lower, sender_l),
+                    n.box_max + sham::max(recv_margins.upper, sender_l)},
+                Range{n.box_min - recv_margins.lower, n.box_max + recv_margins.upper}};
+        }
+    };
+
 } // namespace
 
 template<class Tvec>
@@ -260,8 +360,7 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
 
     auto edges = get_edges();
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -271,7 +370,7 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(edges);
     // sender translation
     Tvec periodic_offset = Tvec{0, 0, 0};
 
@@ -285,14 +384,14 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
 
         CoordRange<Tvec> sender_bsize_off = sender_bsize.add_offset(periodic_offset);
 
-        Tscal sender_volume = sender_bsize.get_volume();
+        Tscal sender_volume    = sender_bsize.get_volume();
+        const auto sender_info = crit.get_sender(sender_id);
 
         using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
         sptree.host_for_each_leafs_internal(
             [&](u64 tree_id, PtNode n) {
-                Tscal receiv_h_max = acc_tf[tree_id];
-                CoordRange<Tvec> receiv_exp{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                CoordRange<Tvec> receiv_exp = crit.node_ext(tree_id, n, sender_info);
 
                 return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
             },
@@ -301,11 +400,10 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
                     return;
                 }
 
-                CoordRange<Tvec> receiv_exp = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                    int_range_max.get(id_found));
+                auto vols = crit.receiver(id_found, n, sender_info);
 
                 CoordRange<Tvec> interf_volume
-                    = sender_bsize.get_intersect(receiv_exp.add_offset(-periodic_offset));
+                    = sender_bsize.get_intersect(vols.interf_ext.add_offset(-periodic_offset));
 
 #pragma omp critical
                 interf_map.add_obj(
@@ -315,7 +413,9 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
                      {0, 0, 0},
                      {0, 0, 0},
                      interf_volume,
-                     interf_volume.get_volume() / sender_volume});
+                     interf_volume.get_volume() / sender_volume,
+                     CoordRange<Tvec>{n.box_min, n.box_max}.add_offset(-periodic_offset),
+                     vols.recv_ext.add_offset(-periodic_offset)});
             },
             tree,
             lpid);
@@ -333,8 +433,7 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
     const shammath::AABB<Tvec> &sim_box = edges.sim_box.value;
     Tvec bsize                          = sim_box.upper - sim_box.lower;
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -348,7 +447,7 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
     i32 repetition_y = 1;
     i32 repetition_z = 1;
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(edges);
 
     for (i32 xoff = -repetition_x; xoff <= repetition_x; xoff++) {
         for (i32 yoff = -repetition_y; yoff <= repetition_y; yoff++) {
@@ -369,15 +468,14 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
 
                     CoordRange<Tvec> sender_bsize_off = sender_bsize.add_offset(periodic_offset);
 
-                    Tscal sender_volume = sender_bsize.get_volume();
+                    Tscal sender_volume    = sender_bsize.get_volume();
+                    const auto sender_info = crit.get_sender(sender_id);
 
                     using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
                     sptree.host_for_each_leafs_internal(
                         [&](u64 tree_id, PtNode n) {
-                            Tscal receiv_h_max = acc_tf[tree_id];
-                            CoordRange<Tvec> receiv_exp{
-                                n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                            CoordRange<Tvec> receiv_exp = crit.node_ext(tree_id, n, sender_info);
 
                             return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
                         },
@@ -387,12 +485,10 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
                                 return;
                             }
 
-                            CoordRange<Tvec> receiv_exp
-                                = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                                    int_range_max.get(id_found));
+                            auto vols = crit.receiver(id_found, n, sender_info);
 
                             CoordRange<Tvec> interf_volume = sender_bsize.get_intersect(
-                                receiv_exp.add_offset(-periodic_offset));
+                                vols.interf_ext.add_offset(-periodic_offset));
 
 #pragma omp critical
                             interf_map.add_obj(
@@ -402,7 +498,10 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
                                  {0, 0, 0},
                                  {xoff, yoff, zoff},
                                  interf_volume,
-                                 interf_volume.get_volume() / sender_volume});
+                                 interf_volume.get_volume() / sender_volume,
+                                 CoordRange<Tvec>{n.box_min, n.box_max}.add_offset(
+                                     -periodic_offset),
+                                 vols.recv_ext.add_offset(-periodic_offset)});
                         },
                         tree,
                         lpid);
@@ -426,8 +525,7 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
 
     ShearPeriodicInfo<Tscal> shear_info{shear_base, shear_dir, edges.shear_value.data, shear_speed};
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -437,7 +535,7 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(edges);
 
     for_each_patch_shift<Tscal>(shear_info, bsize, [&](i32_3 ioff, ShiftInfo<Tscal> shift) {
         i32 xoff = ioff.x();
@@ -457,14 +555,14 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
 
             CoordRange<Tvec> sender_bsize_off = sender_bsize.add_offset(offset);
 
-            Tscal sender_volume = sender_bsize.get_volume();
+            Tscal sender_volume    = sender_bsize.get_volume();
+            const auto sender_info = crit.get_sender(sender_id);
 
             using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
             sptree.host_for_each_leafs_internal(
                 [&](u64 tree_id, PtNode n) {
-                    Tscal receiv_h_max = acc_tf[tree_id];
-                    CoordRange<Tvec> receiv_exp{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                    CoordRange<Tvec> receiv_exp = crit.node_ext(tree_id, n, sender_info);
 
                     return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
                 },
@@ -473,11 +571,10 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
                         return;
                     }
 
-                    CoordRange<Tvec> receiv_exp = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                        int_range_max.get(id_found));
+                    auto vols = crit.receiver(id_found, n, sender_info);
 
                     CoordRange<Tvec> interf_volume
-                        = sender_bsize.get_intersect(receiv_exp.add_offset(-offset));
+                        = sender_bsize.get_intersect(vols.interf_ext.add_offset(-offset));
 
 #pragma omp critical
                     interf_map.add_obj(
@@ -487,7 +584,9 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
                          shift.shift_speed,
                          {xoff, yoff, zoff},
                          interf_volume,
-                         interf_volume.get_volume() / sender_volume});
+                         interf_volume.get_volume() / sender_volume,
+                         CoordRange<Tvec>{n.box_min, n.box_max}.add_offset(-offset),
+                         vols.recv_ext.add_offset(-offset)});
                 },
                 tree,
                 lpid);

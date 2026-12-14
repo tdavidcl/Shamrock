@@ -51,6 +51,11 @@ namespace shammodels::sph {
             per_index periodicity_index;
             shammath::CoordRange<vec> cut_volume;
             flt volume_ratio;
+            /// receiver patch box, in the sender frame
+            shammath::CoordRange<vec> recv_box;
+            /// receiver patch box extended by the receiver margins (contains the interaction balls
+            /// of the receiver particles), in the sender frame
+            shammath::CoordRange<vec> recv_ext;
         };
 
         struct InterfaceIdTable {

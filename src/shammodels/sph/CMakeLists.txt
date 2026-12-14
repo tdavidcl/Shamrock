@@ -25,6 +25,7 @@ set(Sources
     src/modules/SolverStorage.cpp
     src/modules/BuildTrees.cpp
     src/modules/BuildGhostInterfaceIdTable.cpp
+    src/modules/ComputeGhostMargins.cpp
     src/modules/FindGhostInterfaces.cpp
     src/modules/UpdateViscosity.cpp
     src/modules/DiffOperator.cpp

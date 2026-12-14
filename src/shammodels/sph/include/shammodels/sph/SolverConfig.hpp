@@ -602,6 +602,14 @@ struct shammodels::sph::SolverConfig {
 
     inline bool has_filter_empty_patch_gz() { return filter_empty_patch_gz; }
 
+    /// If true the ghost zones use the per direction margins (lambda = Ext - AABB) of the patches
+    /// and the per particle object-group selection, otherwise every patch is extended uniformly
+    /// by its max interaction radius
+    bool ghost_per_direction_margins = false;
+    inline void set_ghost_per_direction_margins(bool state) { ghost_per_direction_margins = state; }
+
+    inline bool has_ghost_per_direction_margins() { return ghost_per_direction_margins; }
+
     PatchSchedulerConfig scheduler_conf = {};
 
     //////////////////////////////////////////////////////////////////////////////////////////////

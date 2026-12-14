@@ -76,6 +76,7 @@
 #include "shamtree/TreeTraversalCache.hpp"
 #include "shamtree/kernels/geometry_utils.hpp"
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -264,6 +265,8 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius_tree,
                     interact_radius,
                     local_patch_boxes,
+                    std::nullopt, // margins: uniform interaction radius
+                    std::nullopt, // margins_tree
                     interface_infos);
                 node.evaluate();
             },
@@ -275,6 +278,8 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius_tree,
                     interact_radius,
                     local_patch_boxes,
+                    std::nullopt, // margins: uniform interaction radius
+                    std::nullopt, // margins_tree
                     interface_infos);
                 node.evaluate();
             },
@@ -291,6 +296,8 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                     interact_radius,
                     local_patch_boxes,
                     shear_value,
+                    std::nullopt, // margins: uniform interaction radius
+                    std::nullopt, // margins_tree
                     interface_infos);
                 node.evaluate();
             },

@@ -84,6 +84,8 @@ namespace shammodels::sph::pybindings {
             });
         config_cls.def("set_filter_empty_patch_gz", &TConfig::set_filter_empty_patch_gz);
         config_cls.def(
+            "set_ghost_per_direction_margins", &TConfig::set_ghost_per_direction_margins);
+        config_cls.def(
             "set_smoothing_length_density_based", &TConfig::set_smoothing_length_density_based);
         config_cls.def(
             "set_smoothing_length_density_based_neigh_lim",
