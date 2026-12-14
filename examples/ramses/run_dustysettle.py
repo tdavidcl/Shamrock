@@ -15,12 +15,12 @@ equations with the same fixed Stokes numbers, the gas being at rest. The largest
 (St ~ 0.45) collapse onto the midplane in less than an orbit, which this reference cannot
 resolve, so their reference is only shown until then.
 
-If you want to change the resolution, you can set the NZ environment variable (number of cells
-along z).
+If you want to change the resolution, you can set the NXY (number of cells along x and y) and NZ
+(number of cells along z) environment variables. NZ should be a multiple of NXY.
 
 Example (from build directory):
 ```bash
-NZ=128 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
+NXY=64 NZ=512 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
 ```
 """
 
@@ -96,10 +96,11 @@ grain_size_si_edges = np.logspace(-9, -2, ndust + 1)
 eps_floor = 1e-10  # dust to gas ratio floor, to avoid empty dust cells
 
 # Resolution (cells)
-nz = int(os.environ.get("NZ", "64"))
 # The problem is 1D, but a thin column of blocks gives one patch per block, which is very
-# inefficient. A cubic box fits in a single patch.
-nxy = nz
+# inefficient. Use a stack of cubes of nxy^3 cells instead (one patch per cube): by default 8
+# cubes of 32^3 cells.
+nxy = int(os.environ.get("NXY", "32"))
+nz = int(os.environ.get("NZ", "256"))
 block_nside = 2  # cells per block side in the Ramses solver
 
 # Time, in units of the orbital period at R0
