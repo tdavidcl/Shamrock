@@ -90,18 +90,6 @@ namespace shammodels::sph {
             pdl.add_field<Tscal>("eta_ad", 1);
         }
 
-        if (dust_config.has_epsilon_field()) {
-            u32 ndust = dust_config.get_dust_nvar();
-            pdl.add_field<Tscal>("epsilon", ndust);
-            pdl.add_field<Tscal>("dtepsilon", ndust);
-        }
-
-        if (dust_config.has_deltav_field()) {
-            u32 ndust = dust_config.get_dust_nvar();
-            pdl.add_field<Tvec>("deltav", ndust);
-            pdl.add_field<Tvec>("dtdeltav", ndust);
-        }
-
         if (compute_luminosity) {
             pdl.add_field<Tscal>("luminosity", 1);
         }
@@ -124,11 +112,16 @@ namespace shammodels::sph {
 
         if (dust_config.has_s_j_field()) {
             u32 ndust = dust_config.get_dust_nvar();
-            // s_j := sqrt(rho * epsilon_j), the TVA evolved dust variable (positivity-preserving
-            // substitute for the dust fraction epsilon_j) -- see DustConfig::MonofluidTVA
+            // s_j := sqrt(rho * epsilon_j), the evolved dust variable of the one-fluid modes
+            // (positivity-preserving substitute for the dust fraction epsilon_j) -- see
+            // DustConfig::MonofluidTVA and DustConfig::MonofluidComplete
             pdl.add_field<Tscal>("s_j", ndust);
             pdl.add_field<Tscal>("ds_j_dt", ndust);
+            // delta_v_j = v_dj - v_g, diagnosed from grad P in TVA, evolved in the full mode
             pdl.add_field<Tvec>("delta_v", ndust);
+            if (dust_config.has_evolved_delta_v()) {
+                pdl.add_field<Tvec>("ddelta_v_dt", ndust);
+            }
         }
 
         if (has_field_freeze_flag()) {
@@ -172,19 +165,14 @@ namespace shammodels::sph {
             ghost_layout.add_field<Tscal>("eta_ad", 1);
         }
 
-        if (dust_config.has_epsilon_field()) {
-            u32 ndust = dust_config.get_dust_nvar();
-            ghost_layout.add_field<Tscal>("epsilon", ndust);
-        }
-
-        if (dust_config.has_deltav_field()) {
-            u32 ndust = dust_config.get_dust_nvar();
-            ghost_layout.add_field<Tvec>("deltav", ndust);
-        }
-
         if (dust_config.has_s_j_field()) {
             u32 ndust = dust_config.get_dust_nvar();
             ghost_layout.add_field<Tscal>("s_j", ndust);
+        }
+
+        if (dust_config.has_evolved_delta_v()) {
+            u32 ndust = dust_config.get_dust_nvar();
+            ghost_layout.add_field<Tvec>("delta_v", ndust);
         }
     }
 
