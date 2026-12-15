@@ -1,0 +1,52 @@
+name: Check unacquired jobs
+description: >
+  Tell whether every failed job of the current workflow run is a job that no
+  hosted runner ever picked up (GitHub gives up after ~15 min with "The job was
+  not acquired by Runner of type hosted even after multiple attempts").
+  Such a job ran no code, so it says nothing about the change being tested.
+
+  A job counts as unacquired only when it completed without success, has no
+  runner (runner_id 0 or null, empty runner_name), has no steps, and runs on a
+  runner label that starts with `label-prefix`. Any other completed job that
+  did not succeed (or was not skipped) is a real failure. Jobs still queued or
+  in progress (e.g. the calling job) are ignored.
+
+  The caller job needs `permissions: actions: read`.
+
+inputs:
+  label-prefix:
+    description: Only jobs whose runs-on label starts with this prefix may be tolerated
+    required: false
+    default: macos
+  name-regex:
+    description: Only consider jobs whose name matches this jq regex (default all jobs)
+    required: false
+    default: ""
+  github-token:
+    description: Token used to list the run's jobs
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  tolerable:
+    description: >
+      "true" when at least one job was unacquired and every other considered
+      job succeeded or was skipped, "false" otherwise
+    value: ${{ steps.check.outputs.tolerable }}
+  unacquired:
+    description: Newline-separated names of the unacquired jobs
+    value: ${{ steps.check.outputs.unacquired }}
+
+runs:
+  using: composite
+  steps:
+    - name: Classify failed jobs
+      id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+        LABEL_PREFIX: ${{ inputs.label-prefix }}
+        NAME_REGEX: ${{ inputs.name-regex }}
+      run: bash "$GITHUB_ACTION_PATH/check_unacquired_jobs.sh"

@@ -171,7 +171,21 @@ jobs:
     # run always except for cancel, and only when full CI ran
     if: ${{ always() && !cancelled() && (contains(github.event.pull_request.labels.*.name, 'full-ci') || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.head_ref, 'merge-queue')) }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
+    # A macOS job that no hosted runner picked up within ~15 min is failed by
+    # GitHub without running any code. Check whether such jobs are the only
+    # failures of this run; if so, do not fail the gate (see the action).
+    - uses: actions/checkout@v7
+      if: ${{ needs.main_workflow.result == 'failure' || needs.main_workflow.result == 'cancelled' }}
+      with:
+        sparse-checkout: .github/actions
+    - name: Check for jobs no runner picked up
+      id: unacquired
+      if: ${{ needs.main_workflow.result == 'failure' || needs.main_workflow.result == 'cancelled' }}
+      uses: ./.github/actions/check_unacquired_jobs
     - name: Status summary
       run: |
         if [ "${{ needs.check_skip_ci.result }}" != "success" ]; then
@@ -183,8 +197,13 @@ jobs:
           exit 0
         fi
         if [ "${{ needs.main_workflow.result }}" != "success" ]; then
-          echo "CI did not succeed (result: ${{ needs.main_workflow.result }})."
-          exit 1
+          if [ "${{ steps.unacquired.outputs.tolerable }}" == "true" ]; then
+            echo "CI result is ${{ needs.main_workflow.result }}, but the only failed jobs are macOS jobs"
+            echo "that no runner picked up (they ran no code); not failing the gate for them."
+          else
+            echo "CI did not succeed (result: ${{ needs.main_workflow.result }})."
+            exit 1
+          fi
         fi
         if [ "${{ needs.upload_metrics_history.result }}" != "success" ]; then
           echo "Upload metrics history did not succeed (result: ${{ needs.upload_metrics_history.result }})."
@@ -199,7 +218,21 @@ jobs:
     # run always except for cancel
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
+    # A macOS job that no hosted runner picked up within ~15 min is failed by
+    # GitHub without running any code. Check whether such jobs are the only
+    # failures of this run; if so, do not fail the gate (see the action).
+    - uses: actions/checkout@v7
+      if: ${{ needs.main_workflow.result == 'failure' || needs.main_workflow.result == 'cancelled' }}
+      with:
+        sparse-checkout: .github/actions
+    - name: Check for jobs no runner picked up
+      id: unacquired
+      if: ${{ needs.main_workflow.result == 'failure' || needs.main_workflow.result == 'cancelled' }}
+      uses: ./.github/actions/check_unacquired_jobs
     - name: Status summary
       run: |
         if [ "${{ needs.check_skip_ci.result }}" != "success" ]; then
@@ -211,8 +244,13 @@ jobs:
           exit 0
         fi
         if [ "${{ needs.main_workflow.result }}" != "success" ]; then
-          echo "CI did not succeed (result: ${{ needs.main_workflow.result }})."
-          exit 1
+          if [ "${{ steps.unacquired.outputs.tolerable }}" == "true" ]; then
+            echo "CI result is ${{ needs.main_workflow.result }}, but the only failed jobs are macOS jobs"
+            echo "that no runner picked up (they ran no code); not failing the gate for them."
+          else
+            echo "CI did not succeed (result: ${{ needs.main_workflow.result }})."
+            exit 1
+          fi
         fi
         if [ "${{ needs.upload_metrics_history.result }}" != "success" ]; then
           echo "Upload metrics history did not succeed (result: ${{ needs.upload_metrics_history.result }})."

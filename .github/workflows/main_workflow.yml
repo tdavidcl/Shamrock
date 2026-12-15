@@ -156,10 +156,37 @@ jobs:
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+  # env_tests fails as a whole when one of its macOS jobs is never picked up by
+  # a hosted runner (GitHub fails it after ~15 min without running any code).
+  # Tell build_push_docker whether every env_tests failure is of that kind, so
+  # the docker builds are not skipped for it (the on PR gates tolerate it too).
+  env_tests_status:
+    name: Env tests status
+    needs: [env_tests]
+    if: ${{ always() && !cancelled() && inputs.run_build_push_docker && !inputs.light_ci }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      ok: ${{ needs.env_tests.result == 'success' || steps.unacquired.outputs.tolerable == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ needs.env_tests.result == 'failure' || needs.env_tests.result == 'cancelled' }}
+        with:
+          sparse-checkout: .github/actions
+      - name: Check for env tests jobs no runner picked up
+        id: unacquired
+        if: ${{ needs.env_tests.result == 'failure' || needs.env_tests.result == 'cancelled' }}
+        uses: ./.github/actions/check_unacquired_jobs
+        with:
+          # Only the env_tests matrix jobs ("<image> -- <machine> -- <args>").
+          name-regex: ' -- [^/]* -- [^/]*$'
+
   build_push_docker:
     name: Build dockerfiles
-    needs: [src_check, env_tests]
-    if: ${{ inputs.run_build_push_docker && !inputs.light_ci }}
+    needs: [src_check, env_tests, env_tests_status]
+    if: ${{ always() && !cancelled() && needs.src_check.result == 'success' && needs.env_tests_status.outputs.ok == 'true' && inputs.run_build_push_docker && !inputs.light_ci }}
     uses: ./.github/workflows/build-dockerfiles.yml
 
   shamrock_linux_acpp_phystests:
