@@ -165,6 +165,13 @@ namespace shammodels::sph {
             bool pair_gate_s_positivity_limiter = false;
         };
 
+        /**
+         * @brief Full one-fluid dust (Hutchison et al. 2026, arXiv 2606.10676)
+         *
+         * Same layout as MonofluidTVA (s_j = sqrt(rho epsilon_j), u per unit total mass), but the
+         * per species differential velocity delta_v_j = v_dj - v_g is evolved instead of being
+         * diagnosed from the pressure gradient. Options are added as the physics lands.
+         */
         struct MonofluidComplete {
             u32 ndust;
         };
@@ -210,12 +217,16 @@ namespace shammodels::sph {
             return shambase::get_check_ref(std::get_if<MonofluidTVA>(&current_mode));
         }
 
-        // s_j machinery shared by the one-fluid modes evolving s_j (see has_s_j_field())
+        // s_j machinery shared by the one-fluid modes evolving s_j (see has_s_j_field()), the
+        // full mode uses fixed values until it gets its own options
 
         /// Use the positivity preserving integration of s_j
         inline bool s_j_ensure_positivity() {
             if (is_monofluid_tva()) {
                 return get_monofluid_tva().ensure_s_j_positivity;
+            }
+            if (is_monofluid_complete()) {
+                return true;
             }
             throw shambase::make_except_with_loc<std::invalid_argument>(
                 "the current dust mode does not evolve s_j");
@@ -229,6 +240,9 @@ namespace shammodels::sph {
                            ? std::optional<Tscal>{cfg.get_clamp_dust_frac()}
                            : std::nullopt;
             }
+            if (is_monofluid_complete()) {
+                return std::nullopt;
+            }
             throw shambase::make_except_with_loc<std::invalid_argument>(
                 "the current dust mode does not evolve s_j");
         }
@@ -238,6 +252,9 @@ namespace shammodels::sph {
             if (is_monofluid_tva()) {
                 return get_monofluid_tva().C_drift;
             }
+            if (is_monofluid_complete()) {
+                return Tscal{1.0};
+            }
             throw shambase::make_except_with_loc<std::invalid_argument>(
                 "the current dust mode does not evolve s_j");
         }
@@ -246,6 +263,9 @@ namespace shammodels::sph {
         inline Tscal dust_cfl_density_threshold() {
             if (is_monofluid_tva()) {
                 return get_monofluid_tva().cfl_density_threshold;
+            }
+            if (is_monofluid_complete()) {
+                return shambase::get_epsilon<Tscal>();
             }
             throw shambase::make_except_with_loc<std::invalid_argument>(
                 "the current dust mode does not evolve s_j");
@@ -298,23 +318,17 @@ namespace shammodels::sph {
             }
         }
 
-        inline bool has_s_j_field() {
-            return is_monofluid_tva(); // S_j = sqrt(\rho \epsilon_j)
-        }
+        /// s_j = sqrt(rho epsilon_j) is the evolved dust variable of both one-fluid modes
+        inline bool has_s_j_field() { return is_monofluid_tva() || is_monofluid_complete(); }
+
+        /// delta_v_j is evolved (full one-fluid) rather than diagnosed from grad P (TVA)
+        inline bool has_evolved_delta_v() { return is_monofluid_complete(); }
 
         inline bool should_use_dust_av() {
             if (!is_monofluid_tva()) {
                 return false;
             }
             return get_monofluid_tva().dust_corrected_av;
-        }
-
-        inline bool has_epsilon_field() {
-            return bool(std::get_if<MonofluidComplete>(&current_mode));
-        }
-
-        inline bool has_deltav_field() {
-            return bool(std::get_if<MonofluidComplete>(&current_mode));
         }
 
         inline u32 get_dust_nvar() {
@@ -459,6 +473,19 @@ namespace shammodels::sph {
                             "grains_sizes size does not match the number of dust bins");
                     }
                 }
+            }
+
+            if (is_monofluid_complete()) {
+                if (!std::holds_alternative<None>(dust_evol_config)) {
+                    throw shambase::make_except_with_loc<std::invalid_argument>(
+                        "dust evolution (COALA) is not supported yet with the full one-fluid "
+                        "dust mode");
+                }
+                ON_RANK_0(
+                    logger::warn_ln(
+                        "SPH::config",
+                        "the full one-fluid dust mode only has its data layout for now: s_j and "
+                        "delta_v are not evolved (their time derivatives are set to zero)"));
             }
 
             if (!std::holds_alternative<None>(dust_evol_config) && is_not_none) {

@@ -1315,64 +1315,7 @@ void shammodels::sph::modules::ComputeEos<Tvec, SPHKernel>::compute_eos() {
 
     auto dev_sched = shamsys::instance::get_compute_scheduler_ptr();
 
-    if (solver_config.dust_config.has_epsilon_field()) {
-
-        u32 iepsilon_interf = ghost_layout.get_field_idx<Tscal>("epsilon");
-        u32 nvar_dust       = solver_config.dust_config.get_dust_nvar();
-
-        auto rho_g  = std::make_shared<shamrock::solvergraph::Field<Tscal>>(1, "rho_g", "rho_g");
-        auto uint_g = std::make_shared<shamrock::solvergraph::Field<Tscal>>(1, "uint_g", "uint_g");
-
-        rho_g->ensure_sizes(shambase::get_check_ref(sizes).indexes);
-        uint_g->ensure_sizes(shambase::get_check_ref(sizes).indexes);
-
-        shamrock::solvergraph::FieldRefs<Tscal> epsilon_refs{"", ""};
-        auto refs = storage.merged_patchdata_ghost.get()
-                        .template map<shamrock::solvergraph::PatchDataFieldRef<Tscal>>(
-                            [&](u64 id, PatchDataLayer &mpdat)
-                                -> shamrock::solvergraph::PatchDataFieldRef<Tscal> {
-                                return mpdat.get_field<Tscal>(iepsilon_interf);
-                            });
-        epsilon_refs.set_refs(refs);
-
-        sham::distributed_data_kernel_call(
-            dev_sched,
-            sham::DDMultiRef{h_refs->get_spans(), uint_refs->get_spans(), epsilon_refs.get_spans()},
-            sham::DDMultiRef{rho_g->get_spans(), uint_g->get_spans()},
-            shambase::get_check_ref(sizes).indexes,
-            [pmass = pmass->data, hfactd = hfactd->data, nvar_dust](
-                u32 gid,
-                const Tscal *h,
-                const Tscal *uint,
-                const Tscal *epsilon,
-                Tscal *rho_g,
-                Tscal *uint_g) {
-                using namespace shamrock::sph;
-                Tscal rho_a  = rho_h(pmass, h[gid], hfactd);
-                Tscal uint_a = uint[gid];
-
-                Tscal epsilon_sum = 0;
-                for (u32 j = 0; j < nvar_dust; j++) {
-                    epsilon_sum += epsilon[gid * nvar_dust + j];
-                }
-
-                Tscal rho_g_a  = rho_a * (1 - epsilon_sum);
-                Tscal uint_g_a = uint_a / (1 - epsilon_sum);
-
-                rho_g[gid]  = rho_g_a;
-                uint_g[gid] = uint_g_a;
-            });
-
-        compute_eos_internal(
-            hfactd,
-            pmass,
-            rho_g,
-            std::nullopt,
-            uint_g,
-            sizes,
-            storage.pressure,
-            storage.soundspeed);
-    } else if (solver_config.dust_config.has_s_j_field()) {
+    if (solver_config.dust_config.has_s_j_field()) {
 
         u32 is_j_interf = ghost_layout.get_field_idx<Tscal>("s_j");
         u32 nvar_dust   = solver_config.dust_config.get_dust_nvar();

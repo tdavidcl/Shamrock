@@ -66,6 +66,10 @@ namespace shammodels::sph::modules {
 
         void update_derivs_dust_monofluid_tva_Sj(DustConfig cfg, Tscal dt_hydro);
 
+        /// Full one-fluid dust: for now the dust time derivatives are only set to zero, the
+        /// physics (Hutchison et al. 2026) comes in a later step
+        void update_derivs_dust_monofluid_complete(DustConfig cfg, Tscal dt_hydro);
+
         using Cfg_MHD = typename Config::MHDConfig;
 
         using NoneMHD     = typename Cfg_MHD::None;
