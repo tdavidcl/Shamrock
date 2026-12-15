@@ -2,16 +2,15 @@
 SPH ghost zones with per direction margins
 ==========================================
 
-Run the same SPH setups with the uniform ghost zone criterion and with the per direction
-margins (lambda = Ext - AABB) criterion, and check that both give the same particles state.
+Run the same SPH setups with the uniform symmetric ghost zone criterion and with the per
+direction margins (lambda = Ext - AABB) criterion, and check that both give the same particles
+state.
 
-The per direction criterion keeps every ghost that can interact with a receiver particle (a pair
-interacts if r_ab < max(l_a, l_b)). The default uniform criterion extends the receiver patches by
-the receiver radius only, so it can miss pairs where only the sender particle ball reaches the
-receiver particle (kernel edge, small contributions). The two runs therefore differ slightly
-(about 1e-5 relative here), hence the loose tolerance below. Once the uniform
-criterion is made symmetric (max of the sender and receiver radii), the two should agree to
-round-off over every step and the tolerance can be tightened.
+Both criteria keep every ghost that can interact with a receiver particle (a pair interacts if
+r_ab < max(l_a, l_b)), the per direction one only drops more ghosts that can not interact. The
+neighbour lists are therefore unchanged and only the summation order may differ (round-off level
+differences). The non symmetric uniform criterion (the default) extends the receivers by their own
+radius only and can miss pairs reached through the sender radius, so it is not used as reference.
 """
 
 import numpy as np
@@ -25,7 +24,7 @@ if not shamrock.sys.is_initialized():
     shamrock.sys.init("0:0")
 
 nsteps = 5
-rtol = 1e-3  # see the module docstring
+rtol = 1e-12
 
 # %%
 # Disc around a sink (free boundaries, strong h gradient across patches)
@@ -62,6 +61,7 @@ def run_disc(per_direction_margins):
     cfg.set_artif_viscosity_ConstantDisc(alpha_u=1, alpha_AV=1e-3 / 0.08, beta_AV=2)
     cfg.set_eos_locally_isothermalLP07(cs0=cs_profile(rin), q=q, r0=1)
     cfg.set_units(codeu)
+    cfg.set_ghost_symmetric_interaction_crit(True)
     cfg.set_ghost_per_direction_margins(per_direction_margins)
     model.set_solver_config(cfg)
 
@@ -118,6 +118,7 @@ def run_kh(per_direction_margins):
     )
     cfg.set_boundary_periodic()
     cfg.set_eos_adiabatic(gamma)
+    cfg.set_ghost_symmetric_interaction_crit(True)
     cfg.set_ghost_per_direction_margins(per_direction_margins)
     model.set_solver_config(cfg)
 

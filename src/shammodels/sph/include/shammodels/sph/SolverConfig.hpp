@@ -604,11 +604,26 @@ struct shammodels::sph::SolverConfig {
 
     /// If true the ghost zones use the per direction margins (lambda = Ext - AABB) of the patches
     /// and the per particle object-group selection, otherwise every patch is extended uniformly
-    /// by its max interaction radius
+    /// by its max interaction radius. The per direction criterion is always symmetric, so
+    /// ghost_symmetric_interaction_crit has no effect when this is enabled
     bool ghost_per_direction_margins = false;
     inline void set_ghost_per_direction_margins(bool state) { ghost_per_direction_margins = state; }
 
     inline bool has_ghost_per_direction_margins() { return ghost_per_direction_margins; }
+
+    /**
+     * @brief Use the symmetric ghost interaction criterion
+     *
+     * When finding the ghost interfaces, expand the receiver patch box by the max of the sender
+     * and receiver interaction radii instead of the receiver one only, so that the ghost
+     * interaction between two patches is symmetric.
+     */
+    bool ghost_symmetric_interaction_crit = false;
+    inline void set_ghost_symmetric_interaction_crit(bool state) {
+        ghost_symmetric_interaction_crit = state;
+    }
+
+    inline bool has_ghost_symmetric_interaction_crit() { return ghost_symmetric_interaction_crit; }
 
     PatchSchedulerConfig scheduler_conf = {};
 

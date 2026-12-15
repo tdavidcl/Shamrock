@@ -62,14 +62,16 @@ namespace shammodels::sph::modules {
      *  - `margins_tree` (optional) : componentwise max of `margins` over each patch tree node
      *  - `interface_infos` (output) : metadata of every interface (sender -> receiver)
      *
-     * `margins` and `margins_tree` must be set together. Without them every patch is extended
-     * uniformly by its max interaction radius (`interact_radius`, `interact_radius_tree`). With
+     * `margins` and `margins_tree` must be set together. Without them every receiver patch is
+     * extended uniformly by its max interaction radius (`interact_radius`, `interact_radius_tree`),
+     * or by the max of the receiver and sender ones with the symmetric criterion. With
      * them, a tree node N is kept for a sender S if the node box extended by
      * max(lambda_N^-, lambda_S^+) toward lower coordinates and by max(lambda_N^+, lambda_S^-)
      * toward higher ones (the sender margins change side) meets the sender box (group-group
      * criterion), and the interface volume is the receiver box extended by max(lambda_R, l_S),
-     * l_S the max interaction radius of the sender (object-group criterion). If every particle
-     * has the same radius both paths give the same interfaces.
+     * l_S the max interaction radius of the sender (object-group criterion). This path is
+     * always symmetric, so the symmetric criterion flag has no effect on it. If every particle
+     * has the same radius, it gives the same interfaces as the uniform symmetric path.
      *
      * @tparam Tvec position vector type
      */
@@ -92,8 +94,21 @@ namespace shammodels::sph::modules {
         using Tscal               = typename FindGhostInterfacesTypes<Tvec>::Tscal;
         using InterfaceBuildInfos = typename FindGhostInterfacesTypes<Tvec>::InterfaceBuildInfos;
 
+        /**
+         * @brief Use the symmetric interaction criterion
+         *
+         * If false, a sender patch sends ghosts to a receiver patch when the sender box overlaps
+         * the receiver box expanded by the receiver interaction radius. If true, the receiver box
+         * is expanded by the max of the sender and receiver interaction radii, so that the
+         * interaction is symmetric (a pair of particles interacting through the sender radius
+         * only is not missed).
+         */
+        bool symmetric_interaction_crit;
+
         public:
-        FindGhostInterfacesFree() = default;
+        /// @param symmetric_interaction_crit use the symmetric interaction criterion
+        explicit FindGhostInterfacesFree(bool symmetric_interaction_crit)
+            : symmetric_interaction_crit(symmetric_interaction_crit) {}
 
         EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 
@@ -113,8 +128,21 @@ namespace shammodels::sph::modules {
         using Tscal               = typename FindGhostInterfacesTypes<Tvec>::Tscal;
         using InterfaceBuildInfos = typename FindGhostInterfacesTypes<Tvec>::InterfaceBuildInfos;
 
+        /**
+         * @brief Use the symmetric interaction criterion
+         *
+         * If false, a sender patch sends ghosts to a receiver patch when the sender box overlaps
+         * the receiver box expanded by the receiver interaction radius. If true, the receiver box
+         * is expanded by the max of the sender and receiver interaction radii, so that the
+         * interaction is symmetric (a pair of particles interacting through the sender radius
+         * only is not missed).
+         */
+        bool symmetric_interaction_crit;
+
         public:
-        FindGhostInterfacesPeriodic() = default;
+        /// @param symmetric_interaction_crit use the symmetric interaction criterion
+        explicit FindGhostInterfacesPeriodic(bool symmetric_interaction_crit)
+            : symmetric_interaction_crit(symmetric_interaction_crit) {}
 
         EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 
@@ -149,10 +177,23 @@ namespace shammodels::sph::modules {
         i32_3 shear_base;
         i32_3 shear_dir;
         Tscal shear_speed;
+        /**
+         * @brief Use the symmetric interaction criterion
+         *
+         * If false, a sender patch sends ghosts to a receiver patch when the sender box overlaps
+         * the receiver box expanded by the receiver interaction radius. If true, the receiver box
+         * is expanded by the max of the sender and receiver interaction radii, so that the
+         * interaction is symmetric (a pair of particles interacting through the sender radius
+         * only is not missed).
+         */
+        bool symmetric_interaction_crit;
 
         public:
-        FindGhostInterfacesShearingPeriodic(i32_3 shear_base, i32_3 shear_dir, Tscal shear_speed)
-            : shear_base(shear_base), shear_dir(shear_dir), shear_speed(shear_speed) {}
+        /// @param symmetric_interaction_crit use the symmetric interaction criterion
+        FindGhostInterfacesShearingPeriodic(
+            i32_3 shear_base, i32_3 shear_dir, Tscal shear_speed, bool symmetric_interaction_crit)
+            : shear_base(shear_base), shear_dir(shear_dir), shear_speed(shear_speed),
+              symmetric_interaction_crit(symmetric_interaction_crit) {}
 
         EXPAND_NODE_EDGES_OPTIONAL(NODE_EDGES)
 

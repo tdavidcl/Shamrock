@@ -253,8 +253,10 @@ namespace {
     }
 
     /**
-     * @brief Ghost criteria used by the patch tree walk, either uniform (every patch extended by
-     * its max interaction radius) or per direction (patches extended by their margins lambda)
+     * @brief Ghost criteria used by the patch tree walk, either uniform (receiver patches extended
+     * by their max interaction radius, or by the max of the receiver and sender ones with the
+     * symmetric criterion) or per direction (patches extended by their margins lambda, which is
+     * always symmetric)
      */
     template<class Tvec>
     class GhostWalkCriteria {
@@ -265,6 +267,7 @@ namespace {
 
         const shambase::DistributedData<Tscal> &int_range_max;
         const shambase::DistributedData<Margins> *margins = nullptr;
+        bool symmetric;
 
         sycl::host_accessor<Tscal, 1, sycl::access_mode::read> acc_radius;
         std::optional<sycl::host_accessor<Margins, 1, sycl::access_mode::read>> acc_margins;
@@ -283,8 +286,8 @@ namespace {
         };
 
         template<class Edges>
-        explicit GhostWalkCriteria(Edges &edges)
-            : int_range_max(edges.interact_radius.values),
+        GhostWalkCriteria(Edges &edges, bool symmetric_interaction_crit)
+            : int_range_max(edges.interact_radius.values), symmetric(symmetric_interaction_crit),
               acc_radius(edges.interact_radius_tree.get_buf(), sycl::read_only) {
 
             bool has_margins      = edges.margins.has_value();
@@ -303,6 +306,12 @@ namespace {
 
         [[nodiscard]] inline bool use_margins() const { return margins != nullptr; }
 
+        /// radius by which a receiver is extended in the uniform path: the receiver radius, or
+        /// with the symmetric criterion the max of the sender and receiver ones
+        [[nodiscard]] inline Tscal uniform_radius(Tscal sender_r, Tscal receiv_r) const {
+            return (symmetric) ? sham::max(sender_r, receiv_r) : receiv_r;
+        }
+
         [[nodiscard]] inline SenderInfo get_sender(u64 sender_id) const {
             SenderInfo ret{int_range_max.get(sender_id), {}};
             if (use_margins()) {
@@ -316,7 +325,7 @@ namespace {
         [[nodiscard]] inline Range node_ext(
             u64 tree_id, const PtNode &n, const SenderInfo &s) const {
             if (!use_margins()) {
-                Tscal receiv_h_max = acc_radius[tree_id];
+                Tscal receiv_h_max = uniform_radius(s.l_max, acc_radius[tree_id]);
                 return Range{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
             }
 
@@ -334,8 +343,10 @@ namespace {
             Range recv_box{n.box_min, n.box_max};
 
             if (!use_margins()) {
-                Range ext = recv_box.expand_all(int_range_max.get(id_found));
-                return {ext, ext};
+                Tscal l_recv = int_range_max.get(id_found);
+                return {
+                    recv_box.expand_all(uniform_radius(s.l_max, l_recv)),
+                    recv_box.expand_all(l_recv)};
             }
 
             // object-group criterion: a sender particle b can interact with the receiver only if
@@ -370,7 +381,7 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    const GhostWalkCriteria<Tvec> crit(edges);
+    const GhostWalkCriteria<Tvec> crit(edges, symmetric_interaction_crit);
     // sender translation
     Tvec periodic_offset = Tvec{0, 0, 0};
 
@@ -447,7 +458,7 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
     i32 repetition_y = 1;
     i32 repetition_z = 1;
 
-    const GhostWalkCriteria<Tvec> crit(edges);
+    const GhostWalkCriteria<Tvec> crit(edges, symmetric_interaction_crit);
 
     for (i32 xoff = -repetition_x; xoff <= repetition_x; xoff++) {
         for (i32 yoff = -repetition_y; yoff <= repetition_y; yoff++) {
@@ -535,7 +546,7 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    const GhostWalkCriteria<Tvec> crit(edges);
+    const GhostWalkCriteria<Tvec> crit(edges, symmetric_interaction_crit);
 
     for_each_patch_shift<Tscal>(shear_info, bsize, [&](i32_3 ioff, ShiftInfo<Tscal> shift) {
         i32 xoff = ioff.x();

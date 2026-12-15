@@ -258,7 +258,8 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
     std::visit(
         shambase::overloaded{
             [&](const BCFree &) {
-                sph::modules::FindGhostInterfacesFree<Tvec> node;
+                sph::modules::FindGhostInterfacesFree<Tvec> node(
+                    /*symmetric_interaction_crit*/ true);
                 node.set_edges(
                     sim_box_edge,
                     patch_tree_edge,
@@ -271,7 +272,8 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                 node.evaluate();
             },
             [&](const BCPeriodic &) {
-                sph::modules::FindGhostInterfacesPeriodic<Tvec> node;
+                sph::modules::FindGhostInterfacesPeriodic<Tvec> node(
+                    /*symmetric_interaction_crit*/ true);
                 node.set_edges(
                     sim_box_edge,
                     patch_tree_edge,
@@ -288,7 +290,10 @@ void shammodels::gsph::Solver<Tvec, Kern>::build_ghost_cache(Tscal time_val) {
                 shear_value->data = cfg.shear_speed * time_val;
 
                 sph::modules::FindGhostInterfacesShearingPeriodic<Tvec> node(
-                    cfg.shear_base, cfg.shear_dir, cfg.shear_speed);
+                    cfg.shear_base,
+                    cfg.shear_dir,
+                    cfg.shear_speed,
+                    /*symmetric_interaction_crit*/ true);
                 node.set_edges(
                     sim_box_edge,
                     patch_tree_edge,
