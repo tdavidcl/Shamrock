@@ -11,7 +11,8 @@ terminal velocity approximation of the SPH test), settles towards the midplane.
 For now the stopping times are fixed: they are the Epstein stopping times of each grain size at
 the midplane density, so the Stokes numbers do not depend on :math:`z` (unlike in the SPH test).
 The dust profiles are compared to a 1D reference solution of the dust continuity and momentum
-equations with the same fixed Stokes numbers, the gas being at rest. The largest grains
+equations with the same fixed Stokes numbers, the gas being at rest. As in the SPH test, the gas is
+first relaxed alone (its velocities are damped), and the dust is only injected once it is at rest. The largest grains
 (St ~ 0.45) collapse onto the midplane in less than an orbit, which this reference cannot
 resolve, so their reference is only shown until then.
 
@@ -105,7 +106,11 @@ block_nside = 2  # cells per block side in the Ramses solver
 
 # Time, in units of the orbital period at R0
 t_orb = 2 * np.pi * np.sqrt(R0**3 / (ucte.G() * central_mass))
-t_end = 3.0 * t_orb
+# As in the SPH test, the gas is first relaxed alone, and the dust is injected only once it is at
+# rest: the gas velocities are damped (set to zero) every dt_damp until tinject.
+tinject = 2.0 * t_orb  # time at which the dust is injected
+dt_damp = 0.05 * t_orb  # time between two dampings of the gas velocity before the injection
+t_end = tinject + 3.0 * t_orb
 dt_analysis = 0.1 * t_orb  # time between two analysis plots
 
 # Solver
@@ -334,7 +339,7 @@ def S_v(v, vp, hz, zbar, tau, Nz, St_j):
 class ReferenceDustySettle:
     """Settling of one dust species with a fixed Stokes number"""
 
-    def __init__(self, St_j, dtg_j, Nz):
+    def __init__(self, St_j, dtg_j, Nz, z_gas, rho_gas):
         self.St_j = St_j
         self.Nz = Nz
 
@@ -345,7 +350,8 @@ class ReferenceDustySettle:
         self.tau = 0.025  # time step, in units of 1 / Omega
 
         self.z = self.zbar * R0
-        self.rho_g = rho_g_profile(self.z)
+        # relaxed gas profile at the injection
+        self.rho_g = np.interp(self.z, z_gas, rho_gas)
         self.rho_d = (dtg_j * dust_mask(self.z) + eps_floor) * self.rho_g
         self.v_d = np.zeros_like(self.z)
         self.tbar = 0.0
@@ -382,7 +388,7 @@ class ReferenceDustySettle:
         return self.v_d * vK
 
 
-reference = [ReferenceDustySettle(St[j], dtg[j], reference_Nz) for j in range(ndust)]
+reference = None  # set at the injection, from the relaxed gas profile
 
 
 def compute_L2_error(z, field, z_ref, field_ref):
@@ -451,20 +457,37 @@ def rhoetot_map(rmin, rmax):
     return cs * cs * rho_g_profile(zc(rmin, rmax)) / (gamma - 1)
 
 
-def make_rho_dust_map(j):
+def make_rho_dust_map(dtg_j):
     def rho_dust_map(rmin, rmax):
         z = zc(rmin, rmax)
-        return (dtg[j] * dust_mask(z) + eps_floor) * rho_g_profile(z)
+        return (dtg_j * dust_mask(z) + eps_floor) * rho_g_profile(z)
 
     return rho_dust_map
 
 
+def zero_vel(rmin, rmax):
+    return (0.0, 0.0, 0.0)
+
+
+def damp_velocities():
+    """Set the gas and dust velocities to zero
+
+    The step with dt = 0 that follows only resets the internal energy onto the isothermal
+    barotrope (and so removes the kinetic energy from the total energy).
+    """
+    model.set_field_value_lambda_f64_3("rhovel", zero_vel)
+    for j in range(ndust):
+        model.set_field_value_lambda_f64_3("rhovel_dust", zero_vel, j)
+    model.evolve_once_override_time(model.get_time(), 0.0)
+
+
+# gas only (the dust is at the floor density) until the injection
 model.set_field_value_lambda_f64("rho", rho_map)
-model.set_field_value_lambda_f64_3("rhovel", lambda rmin, rmax: (0.0, 0.0, 0.0))
+model.set_field_value_lambda_f64_3("rhovel", zero_vel)
 model.set_field_value_lambda_f64("rhoetot", rhoetot_map)
 for j in range(ndust):
-    model.set_field_value_lambda_f64("rho_dust", make_rho_dust_map(j), j)
-    model.set_field_value_lambda_f64_3("rhovel_dust", lambda rmin, rmax: (0.0, 0.0, 0.0), j)
+    model.set_field_value_lambda_f64("rho_dust", make_rho_dust_map(0.0), j)
+    model.set_field_value_lambda_f64_3("rhovel_dust", zero_vel, j)
 
 # %%
 # Analysis helpers
@@ -551,7 +574,7 @@ dust_colors = dust_cmap(dust_norm(mrn_distribution.grain_size_si))
 
 
 def analyse_and_plot(ianalysis):
-    t = model.get_time()
+    t = model.get_time() - tinject
 
     for ref in reference:
         ref.advance_until(t)
@@ -589,7 +612,7 @@ def analyse_and_plot(ianalysis):
     ax_eps = fig.add_subplot(gs[0, 1])
     ax_v = fig.add_subplot(gs[1, :])
 
-    fig.suptitle(f"t = {t:.2f} [yr] = {t / t_orb:.2f} orbits")
+    fig.suptitle(f"t - tinject = {t:.2f} [yr] = {t / t_orb:.2f} orbits")
     fig.subplots_adjust(left=0.08, right=1.05, wspace=0.35)
 
     for j in range(ndust):
@@ -597,7 +620,8 @@ def analyse_and_plot(ianalysis):
         ref = reference[j]
         ax_rho.plot(z, rho_d[:, j] * to_dens, ".", color=c, ms=3)
         ax_eps.plot(z, eps[:, j], ".", color=c, ms=3)
-        ax_v.plot(z, prof["vz_d"][:, j] * to_speed, ".", color=c, ms=3)
+        # the reference assumes a gas at rest, so compare the drift velocity v_d - v_g to it
+        ax_v.plot(z, (prof["vz_d"][:, j] - prof["vz_g"]) * to_speed, ".", color=c, ms=3)
         if ref.resolved:
             ax_rho.plot(ref.z, ref.rho_d * to_dens, "--", color="0.0", lw=0.8)
             ax_eps.plot(ref.z, ref.epsilon(), "--", color="0.0", lw=0.8)
@@ -605,6 +629,7 @@ def analyse_and_plot(ianalysis):
 
     ax_rho.plot(z, rho_g * to_dens, ".", color="0.0", ms=3)
     ax_rho.plot(z, np.sum(rho_d, axis=1) * to_dens, ".", color="0.5", ms=3)
+    # residual gas velocity (zero in the reference)
     ax_v.plot(z, prof["vz_g"] * to_speed, ".", color="0.0", ms=3)
 
     range_plot = 2.5 * H
@@ -621,7 +646,7 @@ def analyse_and_plot(ianalysis):
     ax_eps.set_ylim(1e-5, 1e-1)
     ax_eps.set_xlim(-range_plot, range_plot)
 
-    ax_v.set_ylabel(r"$v_z$ [m/s]")
+    ax_v.set_ylabel(r"$\Delta v_{z,j} = v_{z,j} - v_{z,{\rm g}}$, $v_{z,{\rm g}}$ [m/s]")
     ax_v.set_xlabel(r"$z$")
     ax_v.set_xlim(-range_plot, range_plot)
     ax_v.set_yscale("symlog", linthresh=1.0)
@@ -656,9 +681,51 @@ def analyse_and_plot(ianalysis):
 # Run simulation
 # ------------------------------------------
 
-t_analysis = np.arange(0.0, t_end + 0.5 * dt_analysis, dt_analysis)
-for ianalysis, t in enumerate(t_analysis):
+# relaxation of the gas alone
+relax_history = []
+for t in np.arange(dt_damp, tinject + 0.5 * dt_damp, dt_damp):
     model.evolve_until(t)
+    prof = get_profiles()
+    if prof is not None:
+        vz_g = np.abs(prof["vz_g"]) / cs
+        inner = np.abs(prof["z"]) < reference_zrange * H
+        relax_history.append((t, float(np.max(vz_g)), float(np.max(vz_g[inner]))))
+        print(
+            f"relaxation: t = {t / t_orb:.2f} orbits, max |v_z,g| / cs = {relax_history[-1][1]:.3e}"
+            f" (|z| < {reference_zrange} H: {relax_history[-1][2]:.3e})"
+        )
+    damp_velocities()
+
+# dust injection, at rest, in the relaxed gas
+for j in range(ndust):
+    model.set_field_value_lambda_f64("rho_dust", make_rho_dust_map(dtg[j]), j)
+damp_velocities()
+
+prof = get_profiles()
+if prof is not None:
+    reference = [
+        ReferenceDustySettle(St[j], dtg[j], reference_Nz, prof["z"], prof["rho_g"])
+        for j in range(ndust)
+    ]
+
+    t, max_vz, max_vz_inner = np.array(relax_history).T
+    plt.figure()
+    plt.plot(t / t_orb, max_vz, "o-", label="whole box")
+    plt.plot(t / t_orb, max_vz_inner, "o-", label=f"$|z| < {reference_zrange} H$")
+    plt.legend()
+    plt.xlabel("t [orbits]")
+    plt.ylabel(r"max $|v_{z,{\rm g}}| / c_s$ before damping")
+    plt.yscale("log")
+    plt.title("Gas relaxation before the dust injection")
+    plt.tight_layout()
+    os.makedirs(f"{dump_folder}/plots", exist_ok=True)
+    plt.savefig(f"{dump_folder}/plots/relaxation.png")
+    plt.show()
+
+# settling, compared to the reference
+t_analysis = np.arange(0.0, t_end - tinject + 0.5 * dt_analysis, dt_analysis)
+for ianalysis, t in enumerate(t_analysis):
+    model.evolve_until(tinject + t)
     analyse_and_plot(ianalysis)
 
 # %%
