@@ -20,7 +20,7 @@ If you want to change the resolution, you can set the NXY (number of cells along
 
 Example (from build directory):
 ```bash
-NXY=64 NZ=256 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
+NXY=64 NZ=512 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/ramses/run_dustysettle.py
 ```
 """
 
@@ -81,10 +81,7 @@ central_mass = 1  # Central mass
 R0 = 20  # Where are we in radius
 H_r_0 = 0.05  # Disc aspect ratio
 gamma = 1.4  # Adiabatic index (the gas is kept isothermal by the barotropic cooling)
-# half height of the box in number of H. The SPH test uses 8 H, but in the Ramses solver the gas
-# of the nearly empty layers above ~6 H (rho / rho_mid ~ 1e-12) gets supersonic and the run blows
-# up, and the dust and the reference only span 3.5 H anyway.
-box_H_count = 4
+box_H_count = 8  # half height of the box in number of H
 
 # Dust (same grains as the SPH test)
 ndust = 5
@@ -100,10 +97,10 @@ eps_floor = 1e-10  # dust to gas ratio floor, to avoid empty dust cells
 
 # Resolution (cells)
 # The problem is 1D, but a thin column of blocks gives one patch per block, which is very
-# inefficient. Use a stack of cubes of nxy^3 cells instead (one patch per cube): by default 4
-# cubes of 32^3 cells, i.e. H / 16 along z.
+# inefficient. Use a stack of cubes of nxy^3 cells instead (one patch per cube): by default 8
+# cubes of 32^3 cells.
 nxy = int(os.environ.get("NXY", "32"))
-nz = int(os.environ.get("NZ", "128"))
+nz = int(os.environ.get("NZ", "256"))
 block_nside = 2  # cells per block side in the Ramses solver
 
 # Time, in units of the orbital period at R0
