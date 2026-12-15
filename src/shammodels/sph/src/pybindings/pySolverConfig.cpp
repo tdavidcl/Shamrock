@@ -397,7 +397,17 @@ receiver radius only (default: False).
                 self.dust_config.set_monofluid_complete(ndust);
             },
             py::kw_only(),
-            py::arg("ndust"));
+            py::arg("ndust"),
+            R"pbdoc(
+    Full one-fluid multi-species dust (Hutchison et al. 2026, arXiv 2606.10676).
+
+    Uses the same fields as the TVA mode: ``s_j = sqrt(rho epsilon_j)`` and ``delta_v``
+    (``delta_v_j = v_dj - v_g``, evolved here instead of diagnosed), with ``uint`` the specific
+    internal energy per unit total mass. The s_j integration is positivity preserving, with no
+    density clamp, and the drift CFL uses ``C_drift = 1``.
+
+    Work in progress: the dust time derivatives are not implemented yet and are set to zero.
+)pbdoc");
         config_cls.def("set_dust_drag_constant", [](TConfig &self, std::vector<Tscal> ts) {
             self.dust_config.set_drag_constant({.stopping_times = std::move(ts)});
         });
