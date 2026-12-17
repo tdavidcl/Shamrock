@@ -94,6 +94,7 @@ scheduler_merge_val = scheduler_split_val // 16
 # Dump and plot frequency and duration of the simulation
 dt_stop = 50
 dt_stop_fast = 10
+dt_stop_slow = 250  # r-z maps of the dust (paper figures), ~0.7 MB per snapshot for 20 bins
 
 # Sink parameters
 center_mass = 1.0
@@ -351,6 +352,7 @@ class Simulation(SimulationRunner):
 
     analysis_modules = []
     analysis_modules_fast = []
+    analysis_modules_slow = []
 
     @callback(at_tsim=[t_inject])
     def inject_dust(self, _):
@@ -389,6 +391,11 @@ class Simulation(SimulationRunner):
             self.ana_module_run(a, ianalysis)
 
         self.model.do_vtk_dump(self.dump_prefix + f"{ianalysis:07}" + ".vtk", True)
+
+    @callback(tsim_interval=dt_stop_slow)  # Do the slow analysis every dt_stop_slow
+    def analysis_slow(self, ianalysis):
+        for a in self.analysis_modules_slow:
+            self.ana_module_run(a, ianalysis)
 
     @callback(walltime_interval=60 * 10)  # Checkpoint the simulation every 10 minutes
     def checkpoint(self, icheckpoint):
@@ -2024,6 +2031,358 @@ if ndust > 0:
 
 
 # %%
+# Paper analyses: dust r-z maps and surface densities per bin
+#
+# Both are binned on the host with ``np.bincount`` inside a custom getter (``compute_histogram``
+# costs nbins x Npart, too much for a 2D grid). Each MPI rank writes its partial sums to a
+# file and rank 0 sums them, so this also works with several ranks.
+
+paper_r_edges = np.logspace(np.log10(center_racc), np.log10(300.0), 129)  # [au]
+paper_zr_edges = np.linspace(0.0, 0.4, 33)  # |z|/r, i.e. 0 -> 4 H/R
+
+
+def accumulate_on_grid(model, ncells, cell_index_and_values, nvals, tmp_prefix):
+    """
+    Sum per particle values on a grid of ``ncells`` cells, over all particles of all ranks.
+
+    ``cell_index_and_values(dic_out)`` returns, for the particles of one patch, the cell index
+    (-1 outside the grid) and an array of shape (Npart, nvals) of the values to sum.
+    Returns an array of shape (ncells, nvals) on rank 0, None on the other ranks.
+    """
+    acc = np.zeros((ncells, nvals))
+
+    def getter(size: int, dic_out: dict) -> np.array:
+        idx, vals = cell_index_and_values(dic_out)
+        valid = idx >= 0
+        for k in range(nvals):
+            acc[:, k] += np.bincount(idx[valid], weights=vals[valid, k], minlength=ncells)
+        return np.zeros(size)
+
+    model.compute_field("custom", "f64", getter)
+
+    nranks = shamrock.sys.world_size()
+    if nranks == 1:
+        return acc
+
+    rank = shamrock.sys.world_rank()
+    np.save(f"{tmp_prefix}_rank{rank}.npy", acc)
+    shamrock.sys.mpi_barrier()
+    ret = None
+    if rank == 0:
+        ret = np.zeros_like(acc)
+        for r in range(nranks):
+            fname = f"{tmp_prefix}_rank{r}.npy"
+            ret += np.load(fname)
+            os.remove(fname)
+    shamrock.sys.mpi_barrier()
+    return ret
+
+
+def particle_dust_quantities(dic_out):
+    """rho, rho_d_j, drho_d_j/dt and the Delta v_eff numerator of the particles of a patch"""
+    pmass = model.get_particle_mass()
+    hfact = model.get_hfact()
+
+    rho = pmass * (hfact / np.asarray(dic_out["hpart"])) ** 3
+    s_j = np.asarray(dic_out["s_j"]).reshape(-1, ndust)
+    ds_j_dt = np.asarray(dic_out["ds_j_dt"]).reshape(-1, ndust)
+    delta_v = np.asarray(dic_out["delta_v"]).reshape(-1, ndust, 3)
+
+    rho_d_j = s_j**2
+    drho_d_j_dt = 2 * s_j * ds_j_dt
+
+    # sum_l sum_m rho_l rho_m |dv_m - dv_l| (numerator of Delta v_eff, see compute_delta_v_eff)
+    dv_num = np.zeros(rho.shape[0])
+    for i in range(ndust):
+        for j in range(i + 1, ndust):
+            dv_ij = np.linalg.norm(delta_v[:, i, :] - delta_v[:, j, :], axis=-1)
+            dv_num += 2 * rho_d_j[:, i] * rho_d_j[:, j] * dv_ij
+
+    return rho, rho_d_j, drho_d_j_dt, dv_num
+
+
+class DustRZMaps:
+    """
+    Azimuthally averaged maps in (r, |z|/r) of the gas and of every dust bin.
+
+    Per cell (particle averages): rho, rho_g, cs, rho_d_j and drho_d_j/dt for every bin, and
+    the mass weighted Delta v_eff. The three validity masks of the paper are evaluated per cell
+    from these averages, as in the local box (run_dustysettle_coala.py):
+    St > 0.3 in a bin with rho_d_j > rhodust_eps, last bin > 1% of the dust mass, and
+    Delta v_eff > 1 m/s. Everything is saved in code units together with the unit factors.
+    """
+
+    def __init__(self):
+        self.helper = AnalysisHelper(
+            analysis_folder=os.path.join(analysis_folder, "paper"),
+            analysis_prefix="dust_rz_maps",
+        )
+        self.render_args = {}
+
+    def analysis_save(self, ianalysis):
+        nr = len(paper_r_edges) - 1
+        nz = len(paper_zr_edges) - 1
+        ncells = nr * nz
+
+        nvals = 5 + 2 * ndust  # count, rho, cs, rho_d, dv_num, rho_d_j, drho_d_j_dt
+
+        def cell_index_and_values(dic_out):
+            xyz = np.asarray(dic_out["xyz"])
+            r = np.sqrt(xyz[:, 0] ** 2 + xyz[:, 1] ** 2)
+            zr = np.abs(xyz[:, 2]) / r
+            ir = np.searchsorted(paper_r_edges, r, side="right") - 1
+            iz = np.searchsorted(paper_zr_edges, zr, side="right") - 1
+            inside = (ir >= 0) & (ir < nr) & (iz >= 0) & (iz < nz)
+            idx = np.where(inside, ir * nz + iz, -1)
+
+            rho, rho_d_j, drho_d_j_dt, dv_num = particle_dust_quantities(dic_out)
+            rho_d = np.sum(rho_d_j, axis=1)
+
+            vals = np.empty((r.shape[0], nvals))
+            vals[:, 0] = 1.0
+            vals[:, 1] = rho
+            vals[:, 2] = np.asarray(dic_out["soundspeed"])
+            vals[:, 3] = rho_d
+            # rho_d-weighted Delta v_eff: rho_d * (dv_num / rho_d^2)
+            vals[:, 4] = np.where(rho_d > 0, dv_num / np.where(rho_d > 0, rho_d, 1.0), 0.0)
+            vals[:, 5 : 5 + ndust] = rho_d_j
+            vals[:, 5 + ndust :] = drho_d_j_dt
+            return idx, vals
+
+        sums = accumulate_on_grid(
+            model,
+            ncells,
+            cell_index_and_values,
+            nvals,
+            os.path.join(analysis_folder, "paper", f"tmp_rz_{ianalysis:07}"),
+        )
+
+        if shamrock.sys.world_rank() != 0:
+            return
+
+        count = sums[:, 0]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            inv = np.where(count > 0, 1.0 / count, np.nan)
+            rho = (sums[:, 1] * inv).reshape(nr, nz)
+            cs = (sums[:, 2] * inv).reshape(nr, nz)
+            rho_d = (sums[:, 3] * inv).reshape(nr, nz)
+            delta_v_eff = (sums[:, 4] / sums[:, 3]).reshape(nr, nz)  # rho_d weighted
+            rho_d_j = (sums[:, 5 : 5 + ndust] * inv[:, None]).reshape(nr, nz, ndust)
+            drho_d_j_dt = (sums[:, 5 + ndust :] * inv[:, None]).reshape(nr, nz, ndust)
+
+            # mass weighted mean size and its log time derivative
+            a_mean = np.sum(rho_d_j * grain_size, axis=-1) / rho_d
+            drho_d_dt = np.sum(drho_d_j_dt, axis=-1)
+            da_mean_dt = (np.sum(drho_d_j_dt * grain_size, axis=-1) - a_mean * drho_d_dt) / rho_d
+            dlog_a_mean_dt = da_mean_dt / a_mean
+
+            # validity masks (cell averages, bin centre sizes)
+            r_c = np.sqrt(paper_r_edges[:-1] * paper_r_edges[1:])
+            omega_k = np.array([profiles.omega_k(r) for r in r_c])
+            St_j = (
+                np.sqrt(np.pi * gamma / 8.0)
+                * rho_grains[None, None, :]
+                * grain_size[None, None, :]
+                / (rho * cs)[:, :, None]
+                * omega_k[:, None, None]
+            )
+            populated = rho_d_j > (rhodust_eps if use_coala else 0.0)
+            St_max = np.max(np.where(populated, St_j, 0.0), axis=-1)
+            last_bin_frac = rho_d_j[:, :, -1] / rho_d
+
+        to_dens = codeu.to("kg") * codeu.to("m", power=-3)
+        to_speed = codeu.to("m") * codeu.to("s", power=-1)
+
+        mask_tva = St_max > 0.3
+        mask_last_bin = last_bin_frac > 0.01
+        mask_dv = delta_v_eff * to_speed > 1.0
+
+        self.helper.analysis_save(
+            ianalysis,
+            {
+                "time": model.get_time(),
+                "r_edges": paper_r_edges,
+                "zr_edges": paper_zr_edges,
+                "grain_size": grain_size,
+                "grain_size_si": grain_size_si,
+                "grain_size_si_edges": grain_size_si_edges,
+                "rho_grains": rho_grains,
+                "rhodust_eps": rhodust_eps if use_coala else 0.0,
+                "count": count.reshape(nr, nz),
+                "rho": rho,
+                "rho_g": rho - rho_d,
+                "cs": cs,
+                "rho_d": rho_d,
+                "rho_d_j": rho_d_j.astype(np.float32),
+                "drho_d_j_dt": drho_d_j_dt.astype(np.float32),
+                "delta_v_eff": delta_v_eff,
+                "a_mean": a_mean,
+                "dlog_a_mean_dt": dlog_a_mean_dt,
+                "St_max": St_max,
+                "last_bin_frac": last_bin_frac,
+                "mask_tva": mask_tva,
+                "mask_last_bin": mask_last_bin,
+                "mask_dv": mask_dv,
+                "to_dens": to_dens,
+                "to_speed": to_speed,
+                "to_length_si": codeu.to("m"),
+                "to_time_yr": codeu.to("year"),
+            },
+        )
+
+    def make_plot(self, iplot):
+        def plot_func(iplot, data):
+            d = data.item()
+            fig, axs = plt.subplots(3, 1, figsize=(8, 8), dpi=200, sharex=True)
+            masks = d["mask_tva"] | d["mask_last_bin"] | d["mask_dv"]
+            fields = [
+                (
+                    d["a_mean"] * d["to_length_si"],
+                    "$\\langle a \\rangle$ [m]",
+                    "viridis",
+                    mcolors.LogNorm(1e-9, 1e-2),
+                ),
+                (
+                    d["dlog_a_mean_dt"] / d["to_time_yr"],
+                    "$\\partial_t \\langle a \\rangle / \\langle a \\rangle$ [yr$^{-1}$]",
+                    "seismic",
+                    mcolors.SymLogNorm(linthresh=1e-6, vmin=-1e-2, vmax=1e-2),
+                ),
+                (
+                    d["delta_v_eff"] * d["to_speed"],
+                    "$\\Delta v_{\\rm eff}$ [m/s]",
+                    "magma",
+                    mcolors.LogNorm(1e-4, 10),
+                ),
+            ]
+            for ax, (f, label, cmap, norm) in zip(axs, fields):
+                im = ax.pcolormesh(
+                    d["r_edges"],
+                    d["zr_edges"],
+                    f.T,
+                    cmap=cmap,
+                    norm=norm,
+                    shading="auto",
+                    rasterized=True,
+                )
+                ax.contourf(
+                    np.sqrt(d["r_edges"][:-1] * d["r_edges"][1:]),
+                    0.5 * (d["zr_edges"][:-1] + d["zr_edges"][1:]),
+                    masks.T.astype(float),
+                    levels=[0.5, 1.5],
+                    hatches=["////"],
+                    colors="none",
+                )
+                fig.colorbar(im, ax=ax, label=label)
+                ax.set_ylabel("|z|/r")
+                ax.set_xscale("log")
+            axs[-1].set_xlabel("r [au]")
+            axs[0].set_title(f"t = {d['time']:.1f} yr (hatched: masked)")
+            fig.tight_layout()
+            fig.savefig(self.helper.analysis_prefix + f"{iplot:07}.png")
+            plt.close(fig)
+
+        self.helper.make_plot(iplot, plot_func)
+
+
+class DustSurfaceDensity:
+    """
+    Surface density of the gas and of every dust bin, Sigma(r) and Sigma_j(r), in annuli
+    (sum of the particle masses / annulus area), for the opacity and front analyses.
+    """
+
+    def __init__(self):
+        self.helper = AnalysisHelper(
+            analysis_folder=os.path.join(analysis_folder, "paper"),
+            analysis_prefix="dust_sigma",
+        )
+        self.render_args = {}
+        self.r_edges = np.logspace(np.log10(center_racc), np.log10(300.0), 257)  # [au]
+
+    def analysis_save(self, ianalysis):
+        nr = len(self.r_edges) - 1
+        pmass = model.get_particle_mass()
+        r_edges = self.r_edges
+
+        def cell_index_and_values(dic_out):
+            xyz = np.asarray(dic_out["xyz"])
+            r = np.sqrt(xyz[:, 0] ** 2 + xyz[:, 1] ** 2)
+            ir = np.searchsorted(r_edges, r, side="right") - 1
+            idx = np.where((ir >= 0) & (ir < nr), ir, -1)
+
+            rho, rho_d_j, _, _ = particle_dust_quantities(dic_out)
+            eps_j = rho_d_j / rho[:, None]
+
+            vals = np.empty((r.shape[0], 1 + ndust))
+            vals[:, 0] = pmass * (1 - np.sum(eps_j, axis=1))  # gas mass
+            vals[:, 1:] = pmass * eps_j  # dust mass per bin
+            return idx, vals
+
+        sums = accumulate_on_grid(
+            model,
+            nr,
+            cell_index_and_values,
+            1 + ndust,
+            os.path.join(analysis_folder, "paper", f"tmp_sigma_{ianalysis:07}"),
+        )
+
+        if shamrock.sys.world_rank() != 0:
+            return
+
+        area = np.pi * (r_edges[1:] ** 2 - r_edges[:-1] ** 2)
+        to_sigma = codeu.to("kg") * codeu.to("m", power=-2)
+
+        self.helper.analysis_save(
+            ianalysis,
+            {
+                "time": model.get_time(),
+                "r_edges": r_edges,
+                "grain_size_si": grain_size_si,
+                "grain_size_si_edges": grain_size_si_edges,
+                "rho_grains_si": rho_grains * codeu.to("kg") * codeu.to("m", power=-3),
+                "sigma_g": sums[:, 0] / area,
+                "sigma_d_j": sums[:, 1:] / area[:, None],
+                "to_sigma": to_sigma,
+            },
+        )
+
+    def make_plot(self, iplot):
+        def plot_func(iplot, data):
+            d = data.item()
+            r_c = np.sqrt(d["r_edges"][:-1] * d["r_edges"][1:])
+            cmap = plt.colormaps["plasma"]
+            norm = mcolors.LogNorm(
+                vmin=d["grain_size_si"].min(), vmax=d["grain_size_si"].max() * 10
+            )
+            plt.figure(dpi=200, figsize=(8, 5))
+            plt.plot(r_c, d["sigma_g"] * d["to_sigma"], color="0.0", label="gas")
+            plt.plot(r_c, np.sum(d["sigma_d_j"], axis=1) * d["to_sigma"], color="0.5", label="dust")
+            for k in range(d["sigma_d_j"].shape[1]):
+                plt.plot(
+                    r_c,
+                    d["sigma_d_j"][:, k] * d["to_sigma"],
+                    color=cmap(norm(d["grain_size_si"][k])),
+                )
+            plt.xscale("log")
+            plt.yscale("log")
+            plt.ylim(1e-8, 1e4)
+            plt.xlabel("r [au]")
+            plt.ylabel("$\\Sigma$ [kg.m$^{-2}$]")
+            plt.title(f"t = {d['time']:.1f} yr")
+            plt.legend()
+            plt.tight_layout()
+            plt.savefig(self.helper.analysis_prefix + f"{iplot:07}.png")
+            plt.close()
+
+        self.helper.make_plot(iplot, plot_func)
+
+
+if ndust > 0:
+    sim.analysis_modules_slow.append(DustRZMaps())
+    sim.analysis_modules.append(DustSurfaceDensity())
+
+
+# %%
 # Create the output subfolders of the analysis modules.
 # The dust_analysis2 helpers created them on the fly, main's do not, and the prefixes above
 # (e.g. ``s_mean_column/plot``) write into subfolders.
@@ -2038,7 +2397,7 @@ def make_analysis_dirs(modules):
         "plot_filename",
     ]
     for a in modules:
-        for obj in (a, getattr(a, "profile_plot", None)):
+        for obj in (a, getattr(a, "profile_plot", None), getattr(a, "helper", None)):
             if obj is None:
                 continue
             for attr in attrs:
@@ -2048,6 +2407,6 @@ def make_analysis_dirs(modules):
 
 
 if shamrock.sys.world_rank() == 0:
-    make_analysis_dirs(sim.analysis_modules + sim.analysis_modules_fast)
+    make_analysis_dirs(sim.analysis_modules + sim.analysis_modules_fast + sim.analysis_modules_slow)
 
 sim.run()
