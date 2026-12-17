@@ -143,9 +143,11 @@ if ndust > 0 and use_coala is True:
     # (this argument was called dv_max on the dust_analysis2 branch)
     vfrag_threshold = 1000000 * codeu.get("m") / codeu.get("s")
     Q = 5
-    # COALA dust density floor, in code units (sol_mass / au^3), i.e. ~5.9e-21 kg/m^3.
-    # This is the value of the 1e6/1e7 cluster runs (dust_analysis2, c1893baf).
-    rhodust_eps = 1e-17
+    # COALA dust density floor, same as examples/sph/run_dustysettle_coala.py (#2851).
+    # The 1e6/1e7 cluster runs (dust_analysis2, c1893baf) used 1e-17 in code units
+    # (sol_mass / au^3), i.e. ~5.9e-21 kg/m^3.
+    rhodust_eps_si = 1e-23  # [kg/m^3]
+    rhodust_eps = rhodust_eps_si * codeu.get("kg") * codeu.get("m") ** -3
     # Not on dust_analysis2: main integrates the COALA source term on s_j implicitly over
     # dt_eff = max(dt, tau_frac * rhodust_eps / |S|). 10 is main's default.
     tau_frac = 10.0
