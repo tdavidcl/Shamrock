@@ -1328,6 +1328,51 @@ sink_params = {
 
 max_rho_plot = 1e-9
 min_rho_plot = 1e-16
+max_rho_integ_plot = 1e4
+min_rho_integ_plot = 1e-3
+
+# face-on column integrals, same view as the <s> column map
+face_on_params = {
+    "ext_r": disc.rout * 1.5,
+    "nx": 1024,
+    "ny": 1024,
+    "ex": (1, 0, 0),
+    "ey": (0, 1, 0),
+    "center": (0, 0, 0),
+}
+
+
+def ColumnIntegGetterPlot(
+    model,
+    ext_r,
+    nx,
+    ny,
+    ex,
+    ey,
+    center,
+    analysis_folder,
+    analysis_prefix,
+    getter,
+):
+    """Face-on column integral of the custom field returned by ``getter(model)``
+    (ColumnIntegFieldPlot of run_dustydisc_binary.py on dust_analysis2)"""
+
+    def compute_integ(helper):
+        return helper.column_integ_render("custom", "f64", custom_getter=getter(helper.model))
+
+    return StandardPlotHelper(
+        model,
+        ext_r,
+        nx,
+        ny,
+        ex,
+        ey,
+        center,
+        analysis_folder,
+        analysis_prefix,
+        compute_function=compute_integ,
+    )
+
 
 if ndust > 0:
     col_smean_plot = ColumnAverageDustSizePlot(
@@ -1352,6 +1397,64 @@ if ndust > 0:
     }
 
     sim.analysis_modules.append(col_smean_plot)
+
+    # Face-on column densities of the gas, of the dust and of every dust bin (from
+    # run_dustydisc_binary.py on dust_analysis2), for the opacities
+    col_rhog = ColumnIntegGetterPlot(
+        model,
+        **face_on_params,
+        analysis_folder=analysis_folder,
+        analysis_prefix="rho_gas_column/plot",
+        getter=rho_g_getter,
+    )
+
+    col_rhog.render_args = {
+        **face_on_render_kwargs,
+        "field_unit": "kg.m^-2",
+        "field_label": "$\\int \\rho_{{\\rm g}} \\, \\mathrm{{d}} z$",
+        "vmin": min_rho_integ_plot,
+        "vmax": max_rho_integ_plot,
+        "norm": "log",
+        **sink_params,
+    }
+
+    sim.analysis_modules.append(col_rhog)
+
+    col_rhod = ColumnIntegGetterPlot(
+        model,
+        **face_on_params,
+        analysis_folder=analysis_folder,
+        analysis_prefix="rho_dust_column_all/plot",
+        getter=rho_d_getter,
+    )
+
+    col_rhod.render_args = {
+        **col_rhog.render_args,
+        "field_label": "$\\int \\rho_{{\\rm d}} \\, \\mathrm{{d}} z$",
+        "vmin": 0.02 * min_rho_integ_plot,
+        "vmax": 0.02 * max_rho_integ_plot,
+    }
+
+    sim.analysis_modules.append(col_rhod)
+
+    for j in range(ndust):
+        col_rhodj = ColumnIntegGetterPlot(
+            model,
+            **face_on_params,
+            analysis_folder=analysis_folder,
+            analysis_prefix=f"rho_dust_column_{j}/plot",
+            getter=lambda model, j=j: rho_dj_getter(model, j),
+        )
+
+        col_rhodj.render_args = {
+            **col_rhog.render_args,
+            "field_label": f"$\\int \\rho_{{\\rm d , {j} }} \\, \\mathrm{{d}} z$",
+            "vmin": 0.01 * min_rho_integ_plot,
+            "vmax": 0.01 * max_rho_integ_plot,
+            "extra_title": f"[$s_{{grain}}$ = {mrn_distribution.grain_size_si[j]:.2e} m]",
+        }
+
+        sim.analysis_modules.append(col_rhodj)
 
     slice_smean_plot = SliceDustSizePlot(
         model,
@@ -2172,6 +2275,9 @@ def collect_run_params():
         "dt_snapshot": dt_snapshot,
         "min_rho_plot": min_rho_plot,
         "max_rho_plot": max_rho_plot,
+        "min_rho_integ_plot": min_rho_integ_plot,
+        "max_rho_integ_plot": max_rho_integ_plot,
+        "face_on_params": face_on_params,
         "face_on_render_kwargs": face_on_render_kwargs,
         "slice_params": slice_params,
         "sink_params": sink_params,
