@@ -111,10 +111,11 @@ dt_stop = 2 * t_orb_local_box  # everything else (images, profiles)
 dt_snapshot = 10 * t_orb_local_box  # kept dumps, to make new plots after the run
 
 # Disc parameters
+disc_mass_param = 0.05  # sol mass
 disc = shamrock.utils.disc_setup.StandardDisc(
     units=codeu,
     center_mass=center_mass,
-    disc_mass=0.05,  # sol mass
+    disc_mass=disc_mass_param,  # sol mass
     rin=10.0,  # au
     rout=150.0,  # au
     H_r_0=0.1,
@@ -2132,6 +2133,91 @@ if ndust > 0:
     sim.analysis_modules.append(rad_plot)
     sim.analysis_modules.append(vert_plot)
 
+
+# %%
+# Save once, at the start of the run, the parameters and script globals that the plots use
+# (grain sizes, plot ranges, render args, units, ...), so that every plot can be redrawn
+# later from the analysis files alone. Not overwritten on a restart.
+
+run_params_file = os.path.join(analysis_folder, "run_params.npy")
+
+
+def collect_run_params():
+    params = {
+        "commit_ported_from": "c1893bafba25cb097146b78721e88d751696794a",
+        "Npart": Npart,
+        "ndust": ndust,
+        "use_coala": use_coala,
+        "kernel": kernel,
+        "gamma": gamma,
+        "t_inject": t_inject,
+        "C_cour": C_cour,
+        "C_force": C_force,
+        "unit_system": codeu.to_json(),
+        "center_mass": center_mass,
+        "center_racc": center_racc,
+        "disc": {
+            "disc_mass": disc_mass_param,
+            "rin": disc.rin,
+            "rout": disc.rout,
+            "H_r_0": disc.H_r_0,
+            "q": disc.q,
+            "p": disc.p,
+            "r0": disc.r0,
+        },
+        "t_orb_local_box": t_orb_local_box,
+        "dt_stop_fast": dt_stop_fast,
+        "fast_plot_every": fast_plot_every,
+        "dt_stop": dt_stop,
+        "dt_snapshot": dt_snapshot,
+        "min_rho_plot": min_rho_plot,
+        "max_rho_plot": max_rho_plot,
+        "face_on_render_kwargs": face_on_render_kwargs,
+        "slice_params": slice_params,
+        "sink_params": sink_params,
+        # render args of every map, by output prefix
+        "render_args": {
+            getattr(a, "analysis_prefix", type(a).__name__): getattr(a, "render_args", None)
+            for a in sim.analysis_modules + sim.analysis_modules_fast
+        },
+    }
+
+    if ndust > 0:
+        params.update(
+            {
+                "mrn_pow": mrn_pow,
+                "mrn_cutoff_si": mrn_cutoff_si,
+                "epsilon_base": epsilon_base,
+                "grain_size": grain_size,
+                "grain_size_si": grain_size_si,
+                "grain_size_si_edges": grain_size_si_edges,
+                "rho_grains": rho_grains,
+                "rho_grains_si_edges": rho_grains_si_edges,
+                "massgrid_edges": massgrid_edges,
+                "mrn_weight": mrn_weight,
+                "vert_slices_rcenters": vert_plot.rcenters,
+                "vert_slices_rextents_fact": vert_plot.rextents_fact,
+            }
+        )
+
+    if ndust > 0 and use_coala:
+        params.update(
+            {
+                "rhodust_eps": rhodust_eps,
+                "rhodust_eps_si": rhodust_eps_si,
+                "vfrag_threshold": vfrag_threshold,
+                "tau_frac": tau_frac,
+                "Q": Q,
+                "K0": K0,
+            }
+        )
+
+    return params
+
+
+if shamrock.sys.world_rank() == 0 and not os.path.exists(run_params_file):
+    np.save(run_params_file, collect_run_params(), allow_pickle=True)
+    print(f"Saved the run parameters to {run_params_file}")
 
 # %%
 # Create the output subfolders of the analysis modules.
