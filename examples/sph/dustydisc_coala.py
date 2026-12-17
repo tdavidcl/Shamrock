@@ -21,7 +21,8 @@ Outputs go to ``_to_trash/circular_dustydisc_{NDUST}_{NPART}_M6_coala_{COALA}/``
 Times are counted in T_orb = 89.4 yr, the orbital period at 20 au used by the COALA local box
 (``run_dustysettle_coala.py``): light analyses every 0.1 T_orb, plots and profiles
 every 2 T_orb, restart checkpoints every 10 min of walltime (``dump/``, purged) and kept
-snapshots every 10 T_orb (``snapshots/``, never purged) for post-processing.
+snapshots every 10 T_orb (``snapshots/``, never purged) for post-processing, together with a
+copy of the perf and mass history JSONs (``recovery/``).
 
 Example (from the build directory):
 ```bash
@@ -34,6 +35,7 @@ NPART=1e6 NDUST=20 COALA=True ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 \
 
 import json
 import os
+import shutil
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
@@ -181,12 +183,17 @@ dump_prefix = dump_folder + "dump_"
 snapshot_folder = sim_folder + "snapshots/"
 snapshot_prefix = snapshot_folder + "snapshot_"
 
+# copies of the JSON files rewritten in place during the run (perf & mass histories), taken with
+# every kept snapshot, in case one of them gets corrupted
+recovery_folder = sim_folder + "recovery/"
+
 # %%
 # Create the dump directory if it does not exist
 if shamrock.sys.world_rank() == 0:
     os.makedirs(sim_folder, exist_ok=True)
     os.makedirs(dump_folder, exist_ok=True)
     os.makedirs(snapshot_folder, exist_ok=True)
+    os.makedirs(recovery_folder, exist_ok=True)
     os.makedirs(analysis_folder, exist_ok=True)
     os.makedirs(plot_folder, exist_ok=True)
 
@@ -361,6 +368,27 @@ def setup_model():
 # Prepare the simulation class
 
 
+def backup_inplace_jsons(isnapshot):
+    """Copy the JSON files rewritten in place (perf & mass histories) to recovery/"""
+    for fname in ["perf_history.json", "mass_history.json"]:
+        src = os.path.join(analysis_folder, fname)
+        if not os.path.exists(src):
+            continue
+
+        # only back up a readable file, so that a corrupted one does not replace a good copy
+        try:
+            with open(src) as fp:
+                json.load(fp)
+        except json.JSONDecodeError:
+            print(f"Warning: {src} is not valid JSON, not backed up")
+            continue
+
+        stem, ext = os.path.splitext(fname)
+        dst = os.path.join(recovery_folder, f"{stem}_{isnapshot:07}{ext}")
+        shutil.copy2(src, dst)
+        print(f"Backed up {src} to {dst}")
+
+
 class Simulation(SimulationRunner):
     # Use the global vars defined at the top of the file
     t_end = np.inf
@@ -426,6 +454,9 @@ class Simulation(SimulationRunner):
             metadata[c.name] = self._callbacks_state[ic].to_dict()
 
         self.snapshot_helper.write_dump(isnapshot, metadata=metadata)
+
+        if shamrock.sys.world_rank() == 0:
+            backup_inplace_jsons(isnapshot)
 
     @callback(walltime_interval=60 * 10)  # Checkpoint the simulation every 10 minutes
     def checkpoint(self, icheckpoint):
