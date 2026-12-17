@@ -587,6 +587,143 @@ mass_analysis = MassAnalysis(model, analysis_folder, "mass_history")
 sim.analysis_modules_fast.append(mass_analysis)
 
 
+# %%
+# Dust mass history, including the dust accreted by the sinks (from the dustydisc of #1947)
+
+
+class DustMassAnalysis:
+    def __init__(self, model, analysis_folder, analysis_prefix):
+        self.model = model
+        self.analysis_helper = AnalysisHelper(analysis_folder, analysis_prefix)
+        self.analysis = shamrock.model_sph.analysisDustMass(model=model)
+        self.render_args = {}
+
+    def analysis_save(self, ianalysis):
+        dust_mass = self.analysis.get_dust_mass()
+
+        # before the dust injection all the dust masses are zero, store nans instead
+        if np.max(dust_mass) == 0:
+            dust_mass = [np.nan for _ in range(ndust)]
+
+        # mass of the sinks and dust mass accreted by the sinks (summed over all sinks)
+        sinks = self.model.get_sinks()
+        sink_mass = float(sum(s["mass"] for s in sinks))
+        sink_dust_mass = np.zeros(ndust)
+        for s in sinks:
+            if "accreted_dust_mass" in s:
+                sink_dust_mass += np.array(s["accreted_dust_mass"])
+
+        self.analysis_helper.analysis_save(
+            ianalysis,
+            {
+                "time": self.model.get_time(),
+                "dust_mass": dust_mass,
+                "sink_mass": sink_mass,
+                "sink_dust_mass": sink_dust_mass,
+            },
+        )
+
+    def plot_history(self, close_plots=True):
+        if shamrock.sys.world_rank() != 0:
+            return
+
+        t = []
+        dust_mass = []
+        sink_mass = []
+        sink_dust_mass = []
+        for ianalysis in self.analysis_helper.get_list_analysis_id():
+            ld = self.analysis_helper.load_analysis(ianalysis).item()
+            t.append(ld["time"])
+            dust_mass.append(ld["dust_mass"])
+            sink_mass.append(ld.get("sink_mass", np.nan))
+            sink_dust_mass.append(ld.get("sink_dust_mass", [np.nan] * ndust))
+
+        t = np.array(t)
+        dust_mass = np.array(dust_mass, dtype=float)
+        sink_mass = np.array(sink_mass, dtype=float)
+        sink_dust_mass = np.array(sink_dust_mass, dtype=float)
+
+        if np.all(np.isnan(dust_mass[:, 0])):
+            return  # no dust yet
+
+        # first record after the dust injection
+        iinject = np.argmax(~np.isnan(dust_mass)[:, 0])
+        t = t - t[iinject]
+
+        # dust in the disc + dust accreted by the sinks (missing sink records count as 0)
+        dust_mass_with_sinks = dust_mass + np.nan_to_num(sink_dust_mass, nan=0.0)
+
+        total_dust_mass = np.sum(dust_mass_with_sinks, axis=1)
+        total_dust_mass_0 = total_dust_mass[iinject]
+
+        # The bins above the MRN cutoff start empty (and coagulation moves mass between bins),
+        # so the per bin change is normalised by the total initial dust mass, not by the bin's own.
+        plt.figure(dpi=250)
+        for k in range(ndust):
+            mh = dust_mass_with_sinks[:, k]
+            plt.plot(
+                t,
+                (mh - mh[iinject]) / total_dust_mass_0,
+                label=f"dust {k}, s = {mrn_distribution.grain_size_si[k]:.1e} [m]",
+            )
+
+        plt.plot(
+            t,
+            (total_dust_mass / total_dust_mass_0) - 1,
+            color="grey",
+            label="total dust mass",
+            linestyle="--",
+        )
+
+        plt.xlabel("t - t_inject [yr]")
+        plt.ylabel("$\\delta M_{dust} / M_{dust,tot,0}$")
+        plt.yscale("symlog", linthresh=1e-8)
+        plt.title("Dust mass conservation (disc + accreted by sinks)")
+        plt.legend(fontsize=5)
+        plt.tight_layout()
+        plt.savefig(os.path.join(plot_folder, "dust_mass_history.png"))
+        plt.close()
+
+        for k in range(ndust):
+            plt.figure(dpi=250)
+            plt.plot(t, dust_mass[:, k])
+            plt.xlabel("t - t_inject [yr]")
+            plt.ylabel(f"$M_{{dust,{k}}}$ [M_sol]")
+            plt.title(f"s = {mrn_distribution.grain_size_si[k]:.1e} [m]")
+            plt.tight_layout()
+            plt.savefig(os.path.join(plot_folder, f"dust_history_dust_{k}.png"))
+            plt.close()
+
+        # dust mass accreted by the sinks
+        plt.figure(dpi=250)
+        for k in range(ndust):
+            plt.plot(
+                t,
+                sink_dust_mass[:, k],
+                label=f"dust {k}, s = {mrn_distribution.grain_size_si[k]:.1e} [m]",
+            )
+        plt.plot(
+            t,
+            np.sum(sink_dust_mass, axis=1),
+            color="grey",
+            label="total dust mass",
+            linestyle="--",
+        )
+        plt.xlabel("t - t_inject [yr]")
+        plt.ylabel("$M_{dust,sink}$ [M_sol]")
+        plt.yscale("log")
+        plt.title("Dust mass accreted by the sinks")
+        plt.legend(fontsize=5)
+        plt.tight_layout()
+        plt.savefig(os.path.join(plot_folder, "sink_dust_mass_history.png"))
+        plt.close()
+
+
+if ndust > 0:
+    dust_mass_analysis = DustMassAnalysis(model, analysis_folder, "dust_mass")
+    sim.analysis_modules_fast.append(dust_mass_analysis)
+
+
 def ColumnAverageDustSizePlot(
     model,
     ext_r,
