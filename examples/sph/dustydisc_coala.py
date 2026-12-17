@@ -18,6 +18,11 @@ The run is controlled by three environment variables:
 
 Outputs go to ``_to_trash/circular_dustydisc_{NDUST}_{NPART}_M6_coala_{COALA}/``.
 
+Times are counted in T_orb = 89.4 yr, the orbital period at 20 au used by the COALA local box
+(``run_dustysettle_coala.py``): light analyses every 0.1 T_orb, plots, profiles and r-z maps
+every 2 T_orb, restart checkpoints every 10 min of walltime (``dump/``, purged) and kept
+snapshots every 10 T_orb (``snapshots/``, never purged) for post-processing.
+
 Example (from the build directory):
 ```bash
 NPART=1e6 NDUST=20 COALA=True ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 \
@@ -36,6 +41,7 @@ import numpy as np
 from matplotlib import cm
 from matplotlib.lines import Line2D
 from shamrock.external import coala
+from shamrock.utils.dump import ShamrockDumpHandleHelper
 from shamrock.utils.DustMRNDistribution import DustMRNDistribution
 from shamrock.utils.numba_helper import maybe_njit
 from shamrock.utils.SimulationRunner import SimulationRunner, callback, simulation_setup
@@ -91,21 +97,18 @@ if shamrock.sys.world_rank() == 0:
 scheduler_split_val = int(1.0e7)  # split patches with more than 1e7 particles
 scheduler_merge_val = scheduler_split_val // 16
 
-# Dump and plot frequency and duration of the simulation
-dt_stop = 50
-dt_stop_fast = 10
-
 # Sink parameters
 center_mass = 1.0
 center_racc = 8.0  # au
 
-# Paper analyses, on the clock of the COALA local box (examples/sph/run_dustysettle_coala.py,
-# #2851): the orbital period at R0 = 20 au (89.4 yr) with an analysis every 0.1 T_orb. The
-# dust is injected at t = 0 here, so these times are also times since the injection.
+# Analysis and dump frequencies, on the clock of the COALA local box
+# (examples/sph/run_dustysettle_coala.py, #2851): the orbital period at R0 = 20 au (89.4 yr).
+# The dust is injected at t = 0 here, so these times are also times since the injection.
 t_orb_local_box = 2 * np.pi * np.sqrt(20.0**3 / (ucte.G() * center_mass))
-dt_paper = 0.1 * t_orb_local_box  # dust mass, CFL and mass histories, Sigma_j(r)
-dt_paper_plot_every = 10  # redraw the history plots every 10 records (1 T_orb)
-dt_stop_slow = 2 * t_orb_local_box  # r-z maps (~0.7 MB per snapshot for 20 bins)
+dt_stop_fast = 0.1 * t_orb_local_box  # light analyses (histories, Sigma_j(r))
+fast_plot_every = 10  # redraw the history plots every 10 fast analyses (1 T_orb)
+dt_stop = 2 * t_orb_local_box  # everything else (images, profiles, r-z maps)
+dt_snapshot = 10 * t_orb_local_box  # kept dumps, to make new plots after the run
 
 # Disc parameters
 disc = shamrock.utils.disc_setup.StandardDisc(
@@ -173,11 +176,16 @@ plot_folder = analysis_folder + "plots/"
 
 dump_prefix = dump_folder + "dump_"
 
+# dumps kept for post-processing, separate from the (purged) restart checkpoints
+snapshot_folder = sim_folder + "snapshots/"
+snapshot_prefix = snapshot_folder + "snapshot_"
+
 # %%
 # Create the dump directory if it does not exist
 if shamrock.sys.world_rank() == 0:
     os.makedirs(sim_folder, exist_ok=True)
     os.makedirs(dump_folder, exist_ok=True)
+    os.makedirs(snapshot_folder, exist_ok=True)
     os.makedirs(analysis_folder, exist_ok=True)
     os.makedirs(plot_folder, exist_ok=True)
 
@@ -359,8 +367,6 @@ class Simulation(SimulationRunner):
 
     analysis_modules = []
     analysis_modules_fast = []
-    analysis_modules_slow = []
-    analysis_modules_paper = []
 
     @callback(at_tsim=[t_inject])
     def inject_dust(self, _):
@@ -373,8 +379,11 @@ class Simulation(SimulationRunner):
 
         self.model.set_dt(0.0)  # to help the corrector on next step after adding dust
 
-    def ana_module_run(self, a, ianalysis):
+    def ana_module_run(self, a, ianalysis, do_plot=True):
         a.analysis_save(ianalysis)
+
+        if not do_plot:
+            return
 
         if hasattr(a, "make_plot"):
             a.make_plot(
@@ -393,30 +402,29 @@ class Simulation(SimulationRunner):
         for a in self.analysis_modules:
             self.ana_module_run(a, ianalysis)
 
-    @callback(tsim_interval=dt_stop_fast)  # Do the analysis every dt_stop
+    @callback(tsim_interval=dt_stop_fast)  # Do the fast analysis every dt_stop_fast
     def analysis_fast(self, ianalysis):
+        # the history plots reread every record, so redraw them only every few records
+        do_plot = ianalysis % fast_plot_every == 0
         for a in self.analysis_modules_fast:
-            self.ana_module_run(a, ianalysis)
+            self.ana_module_run(a, ianalysis, do_plot=do_plot)
 
-        self.model.do_vtk_dump(self.dump_prefix + f"{ianalysis:07}" + ".vtk", True)
+    @callback(tsim_interval=dt_snapshot)  # Keep a dump every dt_snapshot for post-processing
+    def snapshot(self, isnapshot):
+        if not hasattr(self, "snapshot_helper"):
+            self.snapshot_helper = ShamrockDumpHandleHelper(
+                self.model, snapshot_prefix, metadata=True
+            )
 
-    @callback(tsim_interval=dt_paper)  # Light paper analyses every 0.1 T_orb(20 au)
-    def analysis_paper(self, ianalysis):
-        for a in self.analysis_modules_paper:
-            a.analysis_save(ianalysis)
+        # same metadata as the checkpoints, so that a run can also restart from a snapshot
+        metadata = {
+            "cur_t": self.cur_t,
+            "cur_iter_count": self.cur_iter_count,
+        }
+        for ic, c in enumerate(self._callbacks):
+            metadata[c.name] = self._callbacks_state[ic].to_dict()
 
-            # the history plots reread every record, so redraw them only every few records
-            if ianalysis % dt_paper_plot_every != 0:
-                continue
-            if hasattr(a, "make_plot"):
-                a.make_plot(ianalysis, **a.render_args)
-            if hasattr(a, "plot_history"):
-                a.plot_history(close_plots=True)
-
-    @callback(tsim_interval=dt_stop_slow)  # Do the slow analysis every dt_stop_slow
-    def analysis_slow(self, ianalysis):
-        for a in self.analysis_modules_slow:
-            self.ana_module_run(a, ianalysis)
+        self.snapshot_helper.write_dump(isnapshot, metadata=metadata)
 
     @callback(walltime_interval=60 * 10)  # Checkpoint the simulation every 10 minutes
     def checkpoint(self, icheckpoint):
@@ -612,7 +620,7 @@ perf_analysis = PerfHistory(model, analysis_folder, "perf_history")
 sim.analysis_modules_fast.append(perf_analysis)
 
 mass_analysis = MassAnalysis(model, analysis_folder, "mass_history")
-sim.analysis_modules_paper.append(mass_analysis)
+sim.analysis_modules_fast.append(mass_analysis)
 
 
 # %%
@@ -749,7 +757,7 @@ class DustMassAnalysis:
 
 if ndust > 0:
     dust_mass_analysis = DustMassAnalysis(model, analysis_folder, "dust_mass")
-    sim.analysis_modules_paper.append(dust_mass_analysis)
+    sim.analysis_modules_fast.append(dust_mass_analysis)
 
 
 # %%
@@ -823,7 +831,7 @@ class CFLHistoryAnalysis:
 
 
 cfl_history_analysis = CFLHistoryAnalysis(model, analysis_folder, "cfl_history")
-sim.analysis_modules_paper.append(cfl_history_analysis)
+sim.analysis_modules_fast.append(cfl_history_analysis)
 
 
 def ColumnAverageDustSizePlot(
@@ -2473,8 +2481,8 @@ class DustSurfaceDensity:
 
 
 if ndust > 0:
-    sim.analysis_modules_slow.append(DustRZMaps())
-    sim.analysis_modules_paper.append(DustSurfaceDensity())
+    sim.analysis_modules.append(DustRZMaps())
+    sim.analysis_modules_fast.append(DustSurfaceDensity())
 
 
 # %%
@@ -2502,11 +2510,6 @@ def make_analysis_dirs(modules):
 
 
 if shamrock.sys.world_rank() == 0:
-    make_analysis_dirs(
-        sim.analysis_modules
-        + sim.analysis_modules_fast
-        + sim.analysis_modules_slow
-        + sim.analysis_modules_paper
-    )
+    make_analysis_dirs(sim.analysis_modules + sim.analysis_modules_fast)
 
 sim.run()
