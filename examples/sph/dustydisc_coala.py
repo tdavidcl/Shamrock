@@ -1942,7 +1942,7 @@ class vert_slices_plots:
             analysis_folder=os.path.join(analysis_folder, "plots"),
             analysis_prefix="vert_slices/plot",
         )
-        self.rcenters = [20, 50, 100]
+        self.rcenters = [20, 30, 40, 50, 100]
         self.rextents_fact = 0.25
         self.render_args = {}
 
@@ -2053,7 +2053,7 @@ class vert_slices_plots:
         fig, axs = plt.subplots(
             2,
             len(self.rcenters),
-            figsize=(15, 7),
+            figsize=(5 * len(self.rcenters), 7),
             dpi=250,
             sharex=True,
             sharey="row",
