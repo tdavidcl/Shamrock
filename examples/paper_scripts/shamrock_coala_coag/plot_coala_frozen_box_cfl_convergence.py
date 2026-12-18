@@ -126,7 +126,7 @@ os.makedirs(out_folder, exist_ok=True)
 # length as one decade in y), so a convergence order p appears as a slope p.
 # The bottom panel spans too many decades for that, it uses a fixed aspect.
 xlim = (0.16, 1.5)
-ylim_eps = (3.e-5, 8.e-5)
+ylim_eps = (3.0e-5, 8.0e-5)
 ylim_mass = (1e-6, 1e-4)
 
 

@@ -6,6 +6,10 @@ Perform a dust settling test in a local stratified box, with the dust size
 distribution evolved by the COALA coagulation source term.
 
 If you want to change the resolution, you can set the LZ environment variable.
+The T_END_ORB environment variable sets the duration simulated after the dust
+injection, in orbital periods at R0 (default 3, ``inf`` for long runs), and
+DT_ANALYSIS_ORB the time between two analysis plots, in orbital periods
+(default 0.1).
 
 Example (from build directory):
 ```bash
@@ -151,8 +155,12 @@ lz = int(os.environ.get("LZ", "64"))
 # Time, in units of the orbital period at R0
 t_orb = 2 * np.pi * np.sqrt(R0**3 / (ucte.G() * central_mass))
 tinject = 2.0 * t_orb  # time at which the dust is injected
-t_end = tinject + 3.0 * t_orb  # use np.inf instead for long runs
-dt_analysis = 0.1 * t_orb  # time between two analysis plots
+# duration simulated after the injection, in t_orb (T_END_ORB=inf for long runs)
+t_end_orb = float(os.environ.get("T_END_ORB", "3.0"))
+t_end = tinject + t_end_orb * t_orb
+# time between two analysis plots, in t_orb
+dt_analysis_orb = float(os.environ.get("DT_ANALYSIS_ORB", "0.1"))
+dt_analysis = dt_analysis_orb * t_orb
 
 # Scheduler
 scheduler_split_val = int(2e7)
