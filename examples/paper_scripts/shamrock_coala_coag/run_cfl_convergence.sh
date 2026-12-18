@@ -21,6 +21,6 @@ fi
 # CFL scan, then the convergence plot
 for f in 1 0.5 0.25; do
     FORCE_RUN=1 NSIDE=16 NDUST=20 CFL_FACTOR=$f ./shamenv_do ./shamrock --sycl-cfg 0:0 --loglevel 1 \
-        --rscript "$SCRIPT_DIR/run_coala_frozen_box.py"
+        --rscript "$SCRIPT_DIR/coala_frozen_box.py"
 done
 NSIDE=16 NDUST=20 python3 "$SCRIPT_DIR/plot_coala_frozen_box_cfl_convergence.py"
