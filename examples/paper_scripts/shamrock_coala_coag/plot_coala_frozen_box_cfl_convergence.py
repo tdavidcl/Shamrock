@@ -19,9 +19,9 @@ it with the same environment variables (NSIDE, NDUST) from the folder where
 that script was run, e.g. from the build directory:
 ```bash
 for f in 1 0.5 0.25; do
-    CFL_FACTOR=$f ./shamrock --sycl-cfg 0:0 --rscript ../examples/sph/run_coala_frozen_box.py
+    CFL_FACTOR=$f ./shamrock --sycl-cfg 0:0 --rscript ../examples/paper_scripts/shamrock_coala_coag/run_coala_frozen_box.py
 done
-python3 ../examples/sph/plot_coala_frozen_box_cfl_convergence.py
+python3 ../examples/paper_scripts/shamrock_coala_coag/plot_coala_frozen_box_cfl_convergence.py
 ```
 """
 

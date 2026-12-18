@@ -47,7 +47,7 @@ time over which the size distribution evolves.)
 
 Example (from build directory):
 ```bash
-NSIDE=16 NDUST=20 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/sph/run_coala_frozen_box.py
+NSIDE=16 NDUST=20 ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 --rscript ../examples/paper_scripts/shamrock_coala_coag/run_coala_frozen_box.py
 ```
 """
 
