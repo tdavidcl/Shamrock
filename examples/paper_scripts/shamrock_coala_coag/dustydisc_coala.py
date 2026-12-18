@@ -27,7 +27,7 @@ copy of the perf and mass history JSONs (``recovery/``).
 Example (from the build directory):
 ```bash
 NPART=1e6 NDUST=20 COALA=True ./shamrock --sycl-cfg 0:0 --smi --loglevel 1 \
-    --rscript ../examples/sph/dustydisc_coala.py
+    --rscript ../examples/paper_scripts/shamrock_coala_coag/dustydisc_coala.py
 ```
 """
 
