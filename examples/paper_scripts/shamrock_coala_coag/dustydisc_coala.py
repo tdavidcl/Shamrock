@@ -289,6 +289,11 @@ def setup_model():
     cfg.set_two_stage_search(False)
     cfg.set_smoothing_length_density_based_neigh_lim(500)
 
+    # Keplerian shear scrambles the particle memory order, which costs up to ~half the
+    # throughput once it is fully decorrelated, so Morton-reorder the particles periodically
+    cfg.set_enable_particle_reordering(True)
+    cfg.set_particle_reordering_step_freq(1000)
+
     cfg.set_save_dt_to_fields(True)
 
     # Set the solver config to be the one stored in cfg
