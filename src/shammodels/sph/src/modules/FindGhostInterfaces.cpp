@@ -250,6 +250,65 @@ namespace {
         }
     }
 
+    /**
+     * @brief Criteria shared by the ghost interface finders to walk the patch tree
+     *
+     * A sender patch sends ghosts to a receiver patch if its box overlaps the receiver box extended
+     * by the receiver interaction radius, or by the max of the sender and receiver interaction
+     * radii with the symmetric criterion.
+     *
+     * @tparam Tvec position vector type
+     */
+    template<class Tvec>
+    class GhostWalkCriteria {
+        using Tscal  = shambase::VecComponent<Tvec>;
+        using PtNode = typename SerialPatchTree<Tvec>::PtNode;
+        using Range  = shammath::CoordRange<Tvec>;
+
+        const shambase::DistributedData<Tscal> &int_range_max;
+        sycl::host_accessor<Tscal, 1, sycl::access_mode::read> acc_int_range_tree;
+        bool symmetric;
+
+        /// radius by which a receiver (patch or tree node) is extended
+        inline Tscal get_crit_radius(Tscal sender_r, Tscal receiv_r) const {
+            return (symmetric) ? sham::max(sender_r, receiv_r) : receiv_r;
+        }
+
+        public:
+        /// Per sender quantities used by the criteria
+        struct SenderInfo {
+            /// interaction radius of the sender, only looked up with the symmetric criterion
+            Tscal h_max;
+        };
+
+        GhostWalkCriteria(
+            const shamrock::solvergraph::ScalarsEdge<Tscal> &interact_radius,
+            const shamrock::solvergraph::PatchtreeFieldEdge<Tscal> &interact_radius_tree,
+            bool symmetric_interaction_crit)
+            : int_range_max(interact_radius.values),
+              acc_int_range_tree(interact_radius_tree.get_buf(), sycl::read_only),
+              symmetric(symmetric_interaction_crit) {}
+
+        inline SenderInfo get_sender_info(u64 sender_id) const {
+            return {(symmetric) ? int_range_max.get(sender_id) : Tscal{0}};
+        }
+
+        /// Extended box of a tree node, if it does not meet the sender box then no patch below the
+        /// node interacts with the sender
+        inline Range get_node_ext(u64 tree_id, const PtNode &n, const SenderInfo &sender) const {
+            return Range{n.box_min, n.box_max}.expand_all(
+                get_crit_radius(sender.h_max, acc_int_range_tree[tree_id]));
+        }
+
+        /// Extended box of the receiver patch `receiver_id`, which contains all the ghosts it needs
+        /// from the sender
+        inline Range get_receiver_ext(
+            u64 receiver_id, const PtNode &n, const SenderInfo &sender) const {
+            return Range{n.box_min, n.box_max}.expand_all(
+                get_crit_radius(sender.h_max, int_range_max.get(receiver_id)));
+        }
+    };
+
 } // namespace
 
 template<class Tvec>
@@ -260,15 +319,7 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
 
     auto edges = get_edges();
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
-
-    // radius used to expand the receiver box when testing the sender/receiver interaction
-    // symmetric criterion: max of the sender and receiver interaction radii
-    const bool symmetric = symmetric_interaction_crit;
-    auto get_crit_radius = [symmetric](Tscal sender_r, Tscal receiv_r) -> Tscal {
-        return (symmetric) ? sham::max(sender_r, receiv_r) : receiv_r;
-    };
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -278,7 +329,8 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(
+        edges.interact_radius, edges.interact_radius_tree, symmetric_interaction_crit);
     // sender translation
     Tvec periodic_offset = Tvec{0, 0, 0};
 
@@ -294,15 +346,13 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
 
         Tscal sender_volume = sender_bsize.get_volume();
 
-        // radius of the sender, only used (and only looked up) with the symmetric criterion
-        const Tscal sender_h_max = (symmetric) ? int_range_max.get(sender_id) : Tscal{0};
+        const auto sender_info = crit.get_sender_info(sender_id);
 
         using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
         sptree.host_for_each_leafs_internal(
             [&](u64 tree_id, PtNode n) {
-                Tscal receiv_h_max = get_crit_radius(sender_h_max, acc_tf[tree_id]);
-                CoordRange<Tvec> receiv_exp{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                CoordRange<Tvec> receiv_exp = crit.get_node_ext(tree_id, n, sender_info);
 
                 return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
             },
@@ -311,8 +361,7 @@ void shammodels::sph::modules::FindGhostInterfacesFree<Tvec>::_impl_evaluate_int
                     return;
                 }
 
-                CoordRange<Tvec> receiv_exp = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                    get_crit_radius(sender_h_max, int_range_max.get(id_found)));
+                CoordRange<Tvec> receiv_exp = crit.get_receiver_ext(id_found, n, sender_info);
 
                 CoordRange<Tvec> interf_volume
                     = sender_bsize.get_intersect(receiv_exp.add_offset(-periodic_offset));
@@ -343,15 +392,7 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
     const shammath::AABB<Tvec> &sim_box = edges.sim_box.value;
     Tvec bsize                          = sim_box.upper - sim_box.lower;
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
-
-    // radius used to expand the receiver box when testing the sender/receiver interaction
-    // symmetric criterion: max of the sender and receiver interaction radii
-    const bool symmetric = symmetric_interaction_crit;
-    auto get_crit_radius = [symmetric](Tscal sender_r, Tscal receiv_r) -> Tscal {
-        return (symmetric) ? sham::max(sender_r, receiv_r) : receiv_r;
-    };
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -365,7 +406,8 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
     i32 repetition_y = 1;
     i32 repetition_z = 1;
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(
+        edges.interact_radius, edges.interact_radius_tree, symmetric_interaction_crit);
 
     for (i32 xoff = -repetition_x; xoff <= repetition_x; xoff++) {
         for (i32 yoff = -repetition_y; yoff <= repetition_y; yoff++) {
@@ -388,18 +430,14 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
 
                     Tscal sender_volume = sender_bsize.get_volume();
 
-                    // radius of the sender, only used (and only looked up) with the symmetric
-                    // criterion
-                    const Tscal sender_h_max
-                        = (symmetric) ? int_range_max.get(sender_id) : Tscal{0};
+                    const auto sender_info = crit.get_sender_info(sender_id);
 
                     using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
                     sptree.host_for_each_leafs_internal(
                         [&](u64 tree_id, PtNode n) {
-                            Tscal receiv_h_max = get_crit_radius(sender_h_max, acc_tf[tree_id]);
-                            CoordRange<Tvec> receiv_exp{
-                                n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                            CoordRange<Tvec> receiv_exp
+                                = crit.get_node_ext(tree_id, n, sender_info);
 
                             return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
                         },
@@ -410,8 +448,7 @@ void shammodels::sph::modules::FindGhostInterfacesPeriodic<Tvec>::_impl_evaluate
                             }
 
                             CoordRange<Tvec> receiv_exp
-                                = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                                    get_crit_radius(sender_h_max, int_range_max.get(id_found)));
+                                = crit.get_receiver_ext(id_found, n, sender_info);
 
                             CoordRange<Tvec> interf_volume = sender_bsize.get_intersect(
                                 receiv_exp.add_offset(-periodic_offset));
@@ -448,15 +485,7 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
 
     ShearPeriodicInfo<Tscal> shear_info{shear_base, shear_dir, edges.shear_value.data, shear_speed};
 
-    SerialPatchTree<Tvec> &sptree                         = edges.patch_tree.get_patch_tree();
-    const shambase::DistributedData<Tscal> &int_range_max = edges.interact_radius.values;
-
-    // radius used to expand the receiver box when testing the sender/receiver interaction
-    // symmetric criterion: max of the sender and receiver interaction radii
-    const bool symmetric = symmetric_interaction_crit;
-    auto get_crit_radius = [symmetric](Tscal sender_r, Tscal receiv_r) -> Tscal {
-        return (symmetric) ? sham::max(sender_r, receiv_r) : receiv_r;
-    };
+    SerialPatchTree<Tvec> &sptree = edges.patch_tree.get_patch_tree();
 
     std::vector<std::pair<u64, CoordRange<Tvec>>> senders;
     edges.local_patch_boxes.values.for_each([&](u64 id, const CoordRange<Tvec> &box) {
@@ -466,7 +495,8 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
     shambase::DistributedDataShared<InterfaceBuildInfos> &interf_map = edges.interface_infos.values;
     interf_map                                                       = {};
 
-    sycl::host_accessor acc_tf{edges.interact_radius_tree.get_buf(), sycl::read_only};
+    const GhostWalkCriteria<Tvec> crit(
+        edges.interact_radius, edges.interact_radius_tree, symmetric_interaction_crit);
 
     for_each_patch_shift<Tscal>(shear_info, bsize, [&](i32_3 ioff, ShiftInfo<Tscal> shift) {
         i32 xoff = ioff.x();
@@ -488,15 +518,13 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
 
             Tscal sender_volume = sender_bsize.get_volume();
 
-            // radius of the sender, only used (and only looked up) with the symmetric criterion
-            const Tscal sender_h_max = (symmetric) ? int_range_max.get(sender_id) : Tscal{0};
+            const auto sender_info = crit.get_sender_info(sender_id);
 
             using PtNode = typename SerialPatchTree<Tvec>::PtNode;
 
             sptree.host_for_each_leafs_internal(
                 [&](u64 tree_id, PtNode n) {
-                    Tscal receiv_h_max = get_crit_radius(sender_h_max, acc_tf[tree_id]);
-                    CoordRange<Tvec> receiv_exp{n.box_min - receiv_h_max, n.box_max + receiv_h_max};
+                    CoordRange<Tvec> receiv_exp = crit.get_node_ext(tree_id, n, sender_info);
 
                     return receiv_exp.get_intersect(sender_bsize_off).is_not_empty();
                 },
@@ -505,8 +533,7 @@ void shammodels::sph::modules::FindGhostInterfacesShearingPeriodic<
                         return;
                     }
 
-                    CoordRange<Tvec> receiv_exp = CoordRange<Tvec>{n.box_min, n.box_max}.expand_all(
-                        get_crit_radius(sender_h_max, int_range_max.get(id_found)));
+                    CoordRange<Tvec> receiv_exp = crit.get_receiver_ext(id_found, n, sender_info);
 
                     CoordRange<Tvec> interf_volume
                         = sender_bsize.get_intersect(receiv_exp.add_offset(-offset));
