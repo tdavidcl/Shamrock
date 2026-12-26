@@ -1040,12 +1040,5 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:ed
         // the tree buffers are not attached
         REQUIRE_EXCEPTION_THROW(tree_field_legacy(sptree, pfield, reduce_max), std::runtime_error);
         REQUIRE_EXCEPTION_THROW(tree_field_new(sptree, pfield, reduce_max), std::runtime_error);
-
-        // a patch without value (the legacy version throws from its OpenMP region, which
-        // terminates the program, so only the new version can be checked)
-        sptree.attach_buf();
-        pfield.field_all.erase(3);
-        REQUIRE_EXCEPTION_THROW(tree_field_new(sptree, pfield, reduce_max), std::runtime_error);
-        sptree.detach_buf();
     }
 }

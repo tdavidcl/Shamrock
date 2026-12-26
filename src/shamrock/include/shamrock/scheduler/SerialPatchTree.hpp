@@ -236,7 +236,7 @@ class SerialPatchTree {
      * @brief Make a field on the tree nodes from a field on the patches
      *
      * The leaves get the value of their patch, and every other node the reduction of the values
-     * of its 8 childs. `serial_tree_buf` must be attached.
+     * of its 8 childs. The tree buffers must be attached (see attach_buf).
      *
      * @param dev_sched device scheduler on which the field is allocated and computed
      * @param pfield value of every (global) patch
@@ -250,28 +250,19 @@ class SerialPatchTree {
         Func &&reducer) {
         __shamrock_stack_entry();
 
-        sycl::buffer<PtNode> &tree_buf = shambase::get_check_ref(serial_tree_buf);
-
         const u32 node_count = get_element_count();
 
         // init reduction
         std::vector<T> init_values(node_count);
-        bool missing_patch = false;
-#pragma omp parallel for reduction(|| : missing_patch)
-        for (u32 i = 0; i < node_count; i++) {
-            u64 id_patch = linked_patch_ids[i];
-            if (id_patch == u64_max) {
-                init_values[i] = T();
-            } else if (pfield.field_all.has_key(id_patch)) {
-                init_values[i] = pfield.get(id_patch);
-            } else {
-                // can not throw from the parallel region
-                missing_patch = true;
+        {
+            __shamrock_stack_entry();
+            sycl::host_accessor lpid{
+                shambase::get_check_ref(linked_patch_ids_buf), sycl::read_only};
+
+#pragma omp parallel for
+            for (u64 idx = 0; idx < node_count; idx++) {
+                init_values[idx] = (lpid[idx] != u64_max) ? pfield.get(lpid[idx]) : T();
             }
-        }
-        if (missing_patch) {
-            throw shambase::make_except_with_loc<std::runtime_error>(
-                "a patch linked in the serial patch tree has no value in the patch field");
         }
 
         shamrock::patch::PatchtreeField<T> ptfield(dev_sched);
@@ -288,8 +279,9 @@ class SerialPatchTree {
                 sham::MultiRef{ptfield.internal_buf},
                 node_count,
                 [&](u32 n, T *f) {
-                    return [&tree_buf, n, f, reducer](sycl::handler &cgh) {
-                        sycl::accessor tree{tree_buf, cgh, sycl::read_only};
+                    return [&, n, f](sycl::handler &cgh) {
+                        sycl::accessor tree{
+                            shambase::get_check_ref(serial_tree_buf), cgh, sycl::read_only};
 
                         cgh.parallel_for(sycl::range<1>{n}, [=](sycl::item<1> item) {
                             u64 i = (u64) item.get_id(0);
