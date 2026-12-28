@@ -14,255 +14,68 @@
  *
  */
 
-#include "shambase/DistributedDataShared.hpp"
-#include "shambase/memory.hpp"
 #include "shambase/stacktrace.hpp"
-#include "shambase/string.hpp"
-#include "shamalgs/numeric.hpp"
-#include "shambackends/sycl_utils.hpp"
-#include "shammath/AABB.hpp"
-#include "shammath/CoordRange.hpp"
-#include "shammodels/zeus/GhostZoneData.hpp"
+#include "shambase/time.hpp"
 #include "shammodels/zeus/modules/GhostZones.hpp"
+#include "shammodels/common/modules/ExtractGhostLayer.hpp"
+#include "shammodels/common/modules/FindGhostLayerIndices.hpp"
+#include "shammodels/common/modules/FuseGhostLayer.hpp"
+#include "shammodels/common/modules/TransformGhostLayer.hpp"
 #include "shamrock/scheduler/InterfacesUtility.hpp"
-#include "shamsys/NodeInstance.hpp"
-#include "shamsys/legacy/log.hpp"
+#include "shamrock/solvergraph/CopyPatchDataLayerFields.hpp"
+#include "shamrock/solvergraph/ExchangeGhostLayer.hpp"
+#include "shamrock/solvergraph/PatchDataLayerDDShared.hpp"
+#include "shamrock/solvergraph/PatchDataLayerEdge.hpp"
 
-namespace shammodels::zeus::modules {
-    /**
-     * @brief find interfaces corresponding to shared surface between domains
-     *
-     * @tparam Tvec
-     * @tparam TgridVec
-     */
-    template<class Tvec, class TgridVec>
-    auto find_interfaces(PatchScheduler &sched, SerialPatchTree<TgridVec> &sptree) {
+namespace {
 
-        using namespace shamrock::patch;
-        using namespace shammath;
+    using namespace shammodels::common::modules;
 
-        using GZData              = shammodels::zeus::GhostZonesData<Tvec, TgridVec>;
-        static constexpr u32 dim  = shambase::VectorProperties<Tvec>::dimension;
-        using InterfaceBuildInfos = typename GZData::InterfaceBuildInfos;
-        using GeneratorMap        = typename GZData::GeneratorMap;
+    /// Zeus only supports periodic boundaries
+    constexpr GhostLayerGenMode ghost_layer_gen_mode{
+        GhostType::Periodic, GhostType::Periodic, GhostType::Periodic};
 
-        StackEntry stack_loc{};
-
-        i32 repetition_x = 1;
-        i32 repetition_y = 1;
-        i32 repetition_z = 1;
-
-        GeneratorMap results;
-
-        shamrock::patch::SimulationBoxInfo &sim_box = sched.get_sim_box();
-
-        PatchCoordTransform<TgridVec> patch_coord_transf = sim_box.get_patch_transform<TgridVec>();
-        TgridVec bsize = sim_box.get_bounding_box_size<TgridVec>();
-
-        for (i32 xoff = -repetition_x; xoff <= repetition_x; xoff++) {
-            for (i32 yoff = -repetition_y; yoff <= repetition_y; yoff++) {
-                for (i32 zoff = -repetition_z; zoff <= repetition_z; zoff++) {
-
-                    // sender translation
-                    TgridVec periodic_offset
-                        = TgridVec{xoff * bsize.x(), yoff * bsize.y(), zoff * bsize.z()};
-
-                    sched.for_each_local_patch([&](const Patch &psender) {
-                        CoordRange<TgridVec> sender_bsize
-                            = patch_coord_transf.to_obj_coord(psender);
-                        CoordRange<TgridVec> sender_bsize_off
-                            = sender_bsize.add_offset(periodic_offset);
-
-                        shammath::AABB<TgridVec> sender_bsize_off_aabb{
-                            sender_bsize_off.lower, sender_bsize_off.upper};
-
-                        using PtNode = typename SerialPatchTree<TgridVec>::PtNode;
-
-                        shamlog_debug_sycl_ln(
-                            "AMR:interf",
-                            "find_interfaces -",
-                            psender.id_patch,
-                            sender_bsize_off_aabb.lower,
-                            sender_bsize_off_aabb.upper);
-
-                        sptree.host_for_each_leafs(
-                            [&](u64 tree_id, PtNode n) {
-                                shammath::AABB<TgridVec> tree_cell{n.box_min, n.box_max};
-
-                                bool result
-                                    = tree_cell.get_intersect(sender_bsize_off_aabb).is_not_empty();
-
-                                return result;
-                            },
-                            [&](u64 id_found, PtNode n) {
-                                if ((id_found == psender.id_patch) && (xoff == 0) && (yoff == 0)
-                                    && (zoff == 0)) {
-                                    return;
-                                }
-
-                                InterfaceBuildInfos ret{
-                                    periodic_offset,
-                                    {xoff, yoff, zoff},
-                                    shammath::AABB<TgridVec>{
-                                        n.box_min - periodic_offset, n.box_max - periodic_offset}};
-
-                                results.add_obj(psender.id_patch, id_found, std::move(ret));
-                            });
-                    });
-                }
-            }
-        }
-
-        return results;
-    }
-} // namespace shammodels::zeus::modules
+} // namespace
 
 template<class Tvec, class TgridVec>
 void shammodels::zeus::modules::GhostZones<Tvec, TgridVec>::build_ghost_cache() {
 
     StackEntry stack_loc{};
 
-    using GZData = GhostZonesData<Tvec, TgridVec>;
+    using namespace shamrock::patch;
 
-    storage.ghost_zone_infos.set(GZData{});
-    GZData &gen_ghost = storage.ghost_zone_infos.get();
+    // set the inputs
+    SimulationBoxInfo &sim_box = scheduler().get_sim_box();
+    auto [bmin, bmax]          = sim_box.get_bounding_box<TgridVec>();
+    auto transf                = sim_box.get_patch_transform<TgridVec>();
 
-    // get ids of cells that will be on the surface of another patch.
-    // for cells corresponding to fixed boundary they will be generated after the exhange
-    // and appended to the interface list a poosteriori
+    sim_box_edge->value    = shammath::AABB<TgridVec>(bmin, bmax);
+    patch_tree->patch_tree = std::ref(storage.serial_patch_tree.get());
 
-    gen_ghost.ghost_gen_infos
-        = find_interfaces<Tvec, TgridVec>(scheduler(), storage.serial_patch_tree.get());
-
-    using InterfaceBuildInfos = typename GZData::InterfaceBuildInfos;
-    using InterfaceIdTable    = typename GZData::InterfaceIdTable;
-
-    // if(logger::log_debug);
-    gen_ghost.ghost_gen_infos.for_each([&](u64 sender, u64 receiver, InterfaceBuildInfos &build) {
-        std::string log;
-
-        log = sham::format(
-            "{} -> {} : off = {}, {} -> {}",
-            sender,
-            receiver,
-            build.offset,
-            build.volume_target.lower,
-            build.volume_target.upper);
-
-        shamlog_debug_ln("AMRZeus", log);
+    scheduler().for_each_global_patch([&](const Patch &p) {
+        auto pbounds = transf.to_obj_coord(p);
+        global_patch_boxes->values.add_obj(
+            p.id_patch, shammath::AABB<TgridVec>{pbounds.lower, pbounds.upper});
     });
 
-    sham::DeviceQueue &q = shamsys::instance::get_compute_scheduler().get_queue();
-
-    gen_ghost.ghost_gen_infos.for_each([&](u64 sender, u64 receiver, InterfaceBuildInfos &build) {
-        shamrock::patch::PatchDataLayer &src = scheduler().patch_data.get_pdat(sender);
-
-        sycl::buffer<u32> is_in_interf{src.get_obj_cnt()};
-
-        sham::EventList depends_list;
-
-        auto cell_min = src.get_field_buf_ref<TgridVec>(0).get_read_access(depends_list);
-        auto cell_max = src.get_field_buf_ref<TgridVec>(1).get_read_access(depends_list);
-
-        auto e = q.submit(depends_list, [&](sycl::handler &cgh) {
-            sycl::accessor flag{is_in_interf, cgh, sycl::write_only, sycl::no_init};
-
-            shammath::AABB<TgridVec> check_volume = build.volume_target;
-
-            shambase::parallel_for(cgh, src.get_obj_cnt(), "check if in interf", [=](u32 id_a) {
-                flag[id_a] = shammath::AABB<TgridVec>(cell_min[id_a], cell_max[id_a])
-                                 .get_intersect(check_volume)
-                                 .is_not_empty();
-            });
-        });
-
-        src.get_field_buf_ref<TgridVec>(0).complete_event_state(e);
-        src.get_field_buf_ref<TgridVec>(1).complete_event_state(e);
-
-        auto resut = shamalgs::numeric::stream_compact(q.q, is_in_interf, src.get_obj_cnt());
-        f64 ratio  = f64(std::get<1>(resut)) / f64(src.get_obj_cnt());
-
-        std::string s = sham::format(
-            "{} -> {} : off = {}, test volume = {} -> {}",
-            sender,
-            receiver,
-            build.offset,
-            build.volume_target.lower,
-            build.volume_target.upper);
-        s += sham::format("\n    found N = {}, ratio = {} %", std::get<1>(resut), ratio);
-
-        shamlog_debug_ln("AMR interf", s);
-
-        std::unique_ptr<sycl::buffer<u32>> ids
-            = std::make_unique<sycl::buffer<u32>>(shambase::extract_value(std::get<0>(resut)));
-
-        gen_ghost.ghost_id_build_map.add_obj(
-            sender, receiver, InterfaceIdTable{build, std::move(ids), ratio});
+    scheduler().for_each_local_patch([&](const Patch &p) {
+        local_patch_ids->data.push_back(p.id_patch);
     });
-}
 
-template<class Tvec, class TgridVec>
-shambase::DistributedDataShared<shamrock::patch::PatchDataLayer> shammodels::zeus::modules::
-    GhostZones<Tvec, TgridVec>::communicate_pdat(
-        const std::shared_ptr<shamrock::patch::PatchDataLayerLayout> &pdl_ptr,
-        shambase::DistributedDataShared<shamrock::patch::PatchDataLayer> &&interf) {
-    StackEntry stack_loc{};
+    scheduler().for_each_patchdata_nonempty([&](const Patch &p, PatchDataLayer &pdat) {
+        source_patches->patchdatas.add_obj(p.id_patch, std::ref(pdat));
+    });
 
-    shambase::DistributedDataShared<shamrock::patch::PatchDataLayer> recv_dat;
+    // find which cells are in the ghost layer of another patch
+    FindGhostLayerCandidates<TgridVec> find_candidates(ghost_layer_gen_mode);
+    find_candidates.set_edges(
+        local_patch_ids, sim_box_edge, patch_tree, global_patch_boxes, ghost_layers_candidates);
+    find_candidates.evaluate();
 
-    shamalgs::collective::DDSCommCache cache;
-    shamalgs::collective::serialize_sparse_comm<shamrock::patch::PatchDataLayer>(
-        shamsys::instance::get_compute_scheduler_ptr(),
-        std::forward<shambase::DistributedDataShared<shamrock::patch::PatchDataLayer>>(interf),
-        recv_dat,
-        [&](u64 id) {
-            return scheduler().get_patch_rank_owner(id);
-        },
-        [](shamrock::patch::PatchDataLayer &pdat) {
-            shamalgs::SerializeHelper ser(shamsys::instance::get_compute_scheduler_ptr());
-            ser.allocate(pdat.serialize_buf_byte_size());
-            pdat.serialize_buf(ser);
-            return ser.finalize();
-        },
-        [&](sham::DeviceBuffer<u8> &&buf) {
-            // exchange the buffer held by the distrib data and give it to the serializer
-            shamalgs::SerializeHelper ser(
-                shamsys::instance::get_compute_scheduler_ptr(),
-                std::forward<sham::DeviceBuffer<u8>>(buf));
-            return shamrock::patch::PatchDataLayer::deserialize_buf(ser, pdl_ptr);
-        },
-        cache);
-
-    return recv_dat;
-}
-
-template<class Tvec, class TgridVec>
-template<class T, class Tmerged>
-shambase::DistributedData<Tmerged> shammodels::zeus::modules::GhostZones<Tvec, TgridVec>::
-    merge_native(
-        shambase::DistributedDataShared<T> &&interfs,
-        std::function<Tmerged(const shamrock::patch::Patch, shamrock::patch::PatchDataLayer &pdat)>
-            init,
-        std::function<void(Tmerged &, T &)> appender) {
-
-    StackEntry stack_loc{};
-
-    shambase::DistributedData<Tmerged> merge_f;
-
-    scheduler().for_each_patchdata_nonempty(
-        [&](const shamrock::patch::Patch p, shamrock::patch::PatchDataLayer &pdat) {
-            Tmerged tmp_merge = init(p, pdat);
-
-            interfs.for_each([&](u64 sender, u64 receiver, T &interface) {
-                if (receiver == p.id_patch) {
-                    appender(tmp_merge, interface);
-                }
-            });
-
-            merge_f.add_obj(p.id_patch, std::move(tmp_merge));
-        });
-
-    return merge_f;
+    FindGhostLayerIndices<TgridVec> find_indices(ghost_layer_gen_mode);
+    find_indices.set_edges(
+        sim_box_edge, source_patches, ghost_layers_candidates, global_patch_boxes, idx_in_ghost);
+    find_indices.evaluate();
 }
 
 template<class Tvec, class TgridVec>
@@ -275,11 +88,6 @@ void shammodels::zeus::modules::GhostZones<Tvec, TgridVec>::exchange_ghost() {
 
     using namespace shamrock::patch;
     using namespace shamrock;
-    using namespace shammath;
-
-    using GZData              = GhostZonesData<Tvec, TgridVec>;
-    using InterfaceBuildInfos = typename GZData::InterfaceBuildInfos;
-    using InterfaceIdTable    = typename GZData::InterfaceIdTable;
 
     using AMRBlock = typename Config::AMRBlock;
 
@@ -295,100 +103,44 @@ void shammodels::zeus::modules::GhostZones<Tvec, TgridVec>::exchange_ghost() {
     ghost_layout.add_field<Tscal>("eint", AMRBlock::block_size);
     ghost_layout.add_field<Tvec>("vel", AMRBlock::block_size);
 
-    u32 icell_min_interf = ghost_layout.get_field_idx<TgridVec>("cell_min");
-    u32 icell_max_interf = ghost_layout.get_field_idx<TgridVec>("cell_max");
-    u32 irho_interf      = ghost_layout.get_field_idx<Tscal>("rho");
-    u32 ieint_interf     = ghost_layout.get_field_idx<Tscal>("eint");
-    u32 ivel_interf      = ghost_layout.get_field_idx<Tvec>("vel");
+    auto merged_patchdata = std::make_shared<solvergraph::PatchDataLayerEdge>(
+        "merged_patchdata_ghost", "patchdata_{\\rm ghost}", ghost_layout_ptr);
+    auto ghost_layer
+        = std::make_shared<solvergraph::PatchDataLayerDDShared>("ghost_layer", "ghost_layer");
 
-    // load layout info
-    PatchDataLayerLayout &pdl = scheduler().pdl_old();
+    // copy the patch fields, then append the ghost layers received from the other patches
+    solvergraph::CopyPatchDataLayerFields copy_fields(
+        scheduler().get_layout_ptr_old(), ghost_layout_ptr);
+    copy_fields.set_edges(source_patches, merged_patchdata);
+    copy_fields.evaluate();
 
-    const u32 icell_min = pdl.get_field_idx<TgridVec>("cell_min");
-    const u32 icell_max = pdl.get_field_idx<TgridVec>("cell_max");
-    const u32 irho      = pdl.get_field_idx<Tscal>("rho");
-    const u32 ieint     = pdl.get_field_idx<Tscal>("eint");
-    const u32 ivel      = pdl.get_field_idx<Tvec>("vel");
+    ExtractGhostLayer extract_gz(ghost_layout_ptr);
+    extract_gz.set_edges(merged_patchdata, idx_in_ghost, ghost_layer);
+    extract_gz.evaluate();
 
-    // generate send buffers
-    GZData &gen_ghost = storage.ghost_zone_infos.get();
-    auto pdat_interf  = gen_ghost.template build_interface_native<PatchDataLayer>(
-        [&](u64 sender, u64, InterfaceBuildInfos binfo, sycl::buffer<u32> &buf_idx, u32 cnt) {
-            PatchDataLayer &sender_patch = scheduler().patch_data.get_pdat(sender);
+    TransformGhostLayer<Tvec, TgridVec> transform_gz(
+        ghost_layer_gen_mode, true, true, true, ghost_layout_ptr);
+    transform_gz.set_edges(sim_box_edge, ghost_layers_candidates, ghost_layer);
+    transform_gz.evaluate();
 
-            PatchDataLayer pdat(ghost_layout_ptr);
+    solvergraph::ExchangeGhostLayer exchange_gz(ghost_layout_ptr);
+    exchange_gz.set_edges(patch_rank_owner, ghost_layer);
+    exchange_gz.evaluate();
 
-            pdat.reserve(cnt);
-
-            sender_patch.get_field<TgridVec>(icell_min).append_subset_to(
-                buf_idx, cnt, pdat.get_field<TgridVec>(icell_min_interf));
-
-            sender_patch.get_field<TgridVec>(icell_max).append_subset_to(
-                buf_idx, cnt, pdat.get_field<TgridVec>(icell_max_interf));
-
-            sender_patch.get_field<Tscal>(irho).append_subset_to(
-                buf_idx, cnt, pdat.get_field<Tscal>(irho_interf));
-
-            sender_patch.get_field<Tscal>(ieint).append_subset_to(
-                buf_idx, cnt, pdat.get_field<Tscal>(ieint_interf));
-
-            sender_patch.get_field<Tvec>(ivel).append_subset_to(
-                buf_idx, cnt, pdat.get_field<Tvec>(ivel_interf));
-
-            pdat.check_field_obj_cnt_match();
-
-            pdat.get_field<TgridVec>(icell_min_interf).apply_offset(binfo.offset);
-            pdat.get_field<TgridVec>(icell_max_interf).apply_offset(binfo.offset);
-
-            return pdat;
-        });
-
-    // communicate buffers
-    shambase::DistributedDataShared<PatchDataLayer> interf_pdat
-        = communicate_pdat(ghost_layout_ptr, std::move(pdat_interf));
-
-    std::map<u64, u64> sz_interf_map;
-    interf_pdat.for_each([&](u64 s, u64 r, PatchDataLayer &pdat_interf) {
-        sz_interf_map[r] += pdat_interf.get_obj_cnt();
-    });
+    FuseGhostLayer fuse_gz{};
+    fuse_gz.set_edges(ghost_layer, merged_patchdata);
+    fuse_gz.evaluate();
 
     storage.merged_patchdata_ghost.set(
-        merge_native<PatchDataLayer, MergedPatchData>(
-            std::move(interf_pdat),
-            [&](const shamrock::patch::Patch p, shamrock::patch::PatchDataLayer &pdat) {
-                shamlog_debug_ln("Merged patch init", p.id_patch);
-
-                PatchDataLayer pdat_new(ghost_layout_ptr);
-
-                u32 or_elem = pdat.get_obj_cnt();
-                pdat_new.reserve(or_elem + sz_interf_map[p.id_patch]);
-                u32 total_elements = or_elem;
-
-                pdat_new.get_field<TgridVec>(icell_min_interf)
-                    .insert(pdat.get_field<TgridVec>(icell_min));
-                pdat_new.get_field<TgridVec>(icell_max_interf)
-                    .insert(pdat.get_field<TgridVec>(icell_max));
-                pdat_new.get_field<Tscal>(irho_interf).insert(pdat.get_field<Tscal>(irho));
-                pdat_new.get_field<Tscal>(ieint_interf).insert(pdat.get_field<Tscal>(ieint));
-                pdat_new.get_field<Tvec>(ivel_interf).insert(pdat.get_field<Tvec>(ivel));
-
-                pdat_new.check_field_obj_cnt_match();
-
+        merged_patchdata->extract_patchdatas().template map<MergedPatchData>(
+            [&](u64 id_patch, PatchDataLayer &pdat) {
+                u32 total_elements = pdat.get_obj_cnt();
                 return MergedPatchData{
-                    .original_elements = or_elem,
+                    .original_elements = source_patches->get(id_patch).get_obj_cnt(),
                     .total_elements    = total_elements,
-                    .pdat              = std::move(pdat_new),
+                    .pdat              = std::move(pdat),
                     .pdl               = ghost_layout};
-            },
-            [](MergedPatchData &mpdat, PatchDataLayer &pdat_interf) {
-                mpdat.total_elements += pdat_interf.get_obj_cnt();
-                mpdat.pdat.insert_elements(pdat_interf);
             }));
-
-    storage.merged_patchdata_ghost.get().for_each([](u64 id, shamrock::MergedPatchData &mpdat) {
-        shamlog_debug_ln(
-            "Merged patch", id, ",", mpdat.original_elements, "->", mpdat.total_elements);
-    });
 
     timer_interf.stop();
     storage.timings_details.interface += timer_interf.elapsed_sec();

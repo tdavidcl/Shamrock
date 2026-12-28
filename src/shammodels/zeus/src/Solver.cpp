@@ -543,7 +543,6 @@ auto shammodels::zeus::Solver<Tvec, TgridVec>::evolve_once(Tscal t_current, Tsca
     storage.trees_clbvh.reset();
     storage.merged_patchdata_ghost.reset();
     storage.ghost_layout.reset();
-    storage.ghost_zone_infos.reset();
     storage.serial_patch_tree.reset();
 
     if (do_debug_dump) {

@@ -19,7 +19,6 @@
 #include "shambase/StorageComponent.hpp"
 #include "shambase/stacktrace.hpp"
 #include "shambackends/vec.hpp"
-#include "shammodels/zeus/GhostZoneData.hpp"
 #include "shammodels/zeus/NeighFaceList.hpp"
 #include "shamrock/scheduler/ComputeField.hpp"
 #include "shamrock/scheduler/InterfacesUtility.hpp"
@@ -43,8 +42,6 @@ namespace shammodels::zeus {
         using CLBVH = shamtree::CompressedLeafBVH<Tmorton, TgridVec, dim>;
 
         Component<SerialPatchTree<TgridVec>> serial_patch_tree;
-
-        Component<GhostZonesData<Tvec, TgridVec>> ghost_zone_infos;
 
         Component<std::shared_ptr<shamrock::patch::PatchDataLayerLayout>> ghost_layout;
         Component<std::shared_ptr<shamrock::patch::PatchDataLayerLayout>> ghost_layout_Q;
