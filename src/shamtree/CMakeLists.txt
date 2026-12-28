@@ -15,7 +15,6 @@ set(Sources
     src/RadixTree.cpp
     src/kernels/compute_ranges.cpp
     src/kernels/key_morton_sort.cpp
-    src/kernels/convert_ranges.cpp
     src/kernels/karras_alg.cpp
     src/kernels/reduction_alg.cpp
     src/MortonCodeSet.cpp

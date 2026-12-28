@@ -28,7 +28,6 @@
 #include "shamtree/TreeStructure.hpp"
 #include "shamtree/interaction_crit.hpp"
 #include "shamtree/kernels/compute_ranges.hpp"
-#include "shamtree/kernels/convert_ranges.hpp"
 #include "shamtree/kernels/geometry_utils.hpp"
 #include "shamtree/kernels/karras_alg.hpp"
 #include "shamtree/kernels/reduction_alg.hpp"
