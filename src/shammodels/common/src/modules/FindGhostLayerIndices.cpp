@@ -19,8 +19,8 @@
 #include "shambackends/DeviceScheduler.hpp"
 #include "shammath/AABB.hpp"
 #include "shammath/paving_function.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerCandidates.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerIndices.hpp"
+#include "shammodels/common/modules/FindGhostLayerCandidates.hpp"
+#include "shammodels/common/modules/FindGhostLayerIndices.hpp"
 #include "shamrock/patch/PatchDataField.hpp"
 #include "shamrock/patch/PatchDataLayer.hpp"
 #include "shamsys/NodeInstance.hpp"
@@ -64,7 +64,7 @@ namespace {
 } // namespace
 
 template<class TgridVec>
-void shammodels::basegodunov::modules::FindGhostLayerIndices<TgridVec>::_impl_evaluate_internal() {
+void shammodels::common::modules::FindGhostLayerIndices<TgridVec>::_impl_evaluate_internal() {
     __shamrock_stack_entry();
     auto edges = get_edges();
 
@@ -110,9 +110,8 @@ void shammodels::basegodunov::modules::FindGhostLayerIndices<TgridVec>::_impl_ev
 }
 
 template<class TgridVec>
-std::string shammodels::basegodunov::modules::FindGhostLayerIndices<TgridVec>::_impl_get_tex()
-    const {
+std::string shammodels::common::modules::FindGhostLayerIndices<TgridVec>::_impl_get_tex() const {
     return "TODO";
 }
 
-template class shammodels::basegodunov::modules::FindGhostLayerIndices<i64_3>;
+template class shammodels::common::modules::FindGhostLayerIndices<i64_3>;

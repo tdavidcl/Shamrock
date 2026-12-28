@@ -21,8 +21,8 @@
 #include "shammath/AABB.hpp"
 #include "shammath/paving_function.hpp"
 #include "shammodels/common/amr/AMRBlock.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerCandidates.hpp"
-#include "shammodels/ramses/modules/TransformGhostLayer.hpp"
+#include "shammodels/common/modules/FindGhostLayerCandidates.hpp"
+#include "shammodels/common/modules/TransformGhostLayer.hpp"
 #include "shamrock/patch/PatchDataField.hpp"
 #include "shamrock/patch/PatchDataLayer.hpp"
 #include "shamsys/NodeInstance.hpp"
@@ -30,8 +30,7 @@
 #include <vector>
 
 template<class Tvec, class TgridVec>
-void shammodels::basegodunov::modules::TransformGhostLayer<Tvec, TgridVec>::
-    _impl_evaluate_internal() {
+void shammodels::common::modules::TransformGhostLayer<Tvec, TgridVec>::_impl_evaluate_internal() {
     auto edges = get_edges();
 
     // inputs
@@ -227,9 +226,9 @@ void shammodels::basegodunov::modules::TransformGhostLayer<Tvec, TgridVec>::
 }
 
 template<class Tvec, class TgridVec>
-std::string shammodels::basegodunov::modules::TransformGhostLayer<Tvec, TgridVec>::_impl_get_tex()
+std::string shammodels::common::modules::TransformGhostLayer<Tvec, TgridVec>::_impl_get_tex()
     const {
     return "TODO";
 }
 
-template class shammodels::basegodunov::modules::TransformGhostLayer<f64_3, i64_3>;
+template class shammodels::common::modules::TransformGhostLayer<f64_3, i64_3>;

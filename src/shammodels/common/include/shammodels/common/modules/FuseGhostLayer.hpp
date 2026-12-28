@@ -26,7 +26,7 @@
     /* ------------------- outputs ------------------- */                                          \
     X_RW(shamrock::solvergraph::IPatchDataLayerRefs, patch_data_layers)
 
-namespace shammodels::basegodunov::modules {
+namespace shammodels::common::modules {
 
     class FuseGhostLayer : public shamrock::solvergraph::INode {
 
@@ -41,6 +41,6 @@ namespace shammodels::basegodunov::modules {
 
         virtual std::string _impl_get_tex() const;
     };
-} // namespace shammodels::basegodunov::modules
+} // namespace shammodels::common::modules
 
 #undef NODE_EDGES

@@ -60,11 +60,6 @@ set(Sources
     src/modules/NodeSelfGravityAcceleration.cpp
     src/modules/ComputeAMRLevel.cpp
     src/modules/ResidualDot.cpp
-    src/modules/FindGhostLayerCandidates.cpp
-    src/modules/FindGhostLayerIndices.cpp
-    src/modules/ExtractGhostLayer.cpp
-    src/modules/TransformGhostLayer.cpp
-    src/modules/FuseGhostLayer.cpp
     src/modules/render/GridRender.cpp
     src/modules/ComputeCoordinates.cpp
     src/modules/SumFluxHydro.cpp

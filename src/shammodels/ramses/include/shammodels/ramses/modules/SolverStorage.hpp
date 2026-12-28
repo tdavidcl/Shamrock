@@ -23,7 +23,7 @@
 #include "shammodels/common/amr/AMRCellInfos.hpp"
 #include "shammodels/common/amr/NeighGraph.hpp"
 #include "shammodels/common/amr/NeighGraphLinkField.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerCandidates.hpp"
+#include "shammodels/common/modules/FindGhostLayerCandidates.hpp"
 #include "shammodels/ramses/modules/NodeBuildCLBVH.hpp"
 #include "shammodels/ramses/solvegraph/CLBVHTreeEdge.hpp"
 #include "shammodels/ramses/solvegraph/NeighGraphLinkFieldEdge.hpp"
@@ -166,7 +166,8 @@ namespace shammodels::basegodunov {
 
         std::shared_ptr<shamrock::solvergraph::PatchDataLayerDDShared> exchange_gz_edge;
 
-        std::shared_ptr<shamrock::solvergraph::DDSharedScalar<modules::GhostLayerCandidateInfos>>
+        std::shared_ptr<
+            shamrock::solvergraph::DDSharedScalar<common::modules::GhostLayerCandidateInfos>>
             ghost_layers_candidates_edge;
 
         std::shared_ptr<shamrock::solvergraph::ScalarEdge<shammath::AABB<TgridVec>>> sim_box_edge;

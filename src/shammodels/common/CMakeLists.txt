@@ -16,6 +16,11 @@ set(Sources
     src/modules/AddForcePaczynskiWiita.cpp
     src/modules/AddForceCentralGravPotential.cpp
     src/modules/ComputeGravWave.cpp
+    src/modules/FindGhostLayerCandidates.cpp
+    src/modules/FindGhostLayerIndices.cpp
+    src/modules/ExtractGhostLayer.cpp
+    src/modules/TransformGhostLayer.cpp
+    src/modules/FuseGhostLayer.cpp
     src/timestep_report.cpp
     src/SolverLog.cpp
 )

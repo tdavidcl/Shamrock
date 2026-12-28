@@ -13,11 +13,11 @@
  * @brief Implementation of the ExtractGhostLayer solver graph node.
  */
 
-#include "shammodels/ramses/modules/ExtractGhostLayer.hpp"
+#include "shammodels/common/modules/ExtractGhostLayer.hpp"
 #include "shambackends/DeviceBuffer.hpp"
 #include "shamrock/patch/PatchDataLayer.hpp"
 
-void shammodels::basegodunov::modules::ExtractGhostLayer::_impl_evaluate_internal() {
+void shammodels::common::modules::ExtractGhostLayer::_impl_evaluate_internal() {
     __shamrock_stack_entry();
 
     auto edges = get_edges();
@@ -43,6 +43,4 @@ void shammodels::basegodunov::modules::ExtractGhostLayer::_impl_evaluate_interna
     }
 }
 
-std::string shammodels::basegodunov::modules::ExtractGhostLayer::_impl_get_tex() const {
-    return "TODO";
-}
+std::string shammodels::common::modules::ExtractGhostLayer::_impl_get_tex() const { return "TODO"; }

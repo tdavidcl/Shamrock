@@ -28,7 +28,7 @@
 #include "shamsolvergraph/edge/IDataEdge.hpp"
 #include "shamsolvergraph/node/INodeMacros.hpp"
 
-namespace shammodels::basegodunov::modules {
+namespace shammodels::common::modules {
 
     enum class GhostType { None, Periodic, Reflective };
 
@@ -113,6 +113,6 @@ namespace shammodels::basegodunov::modules {
 
         virtual std::string _impl_get_tex() const;
     };
-} // namespace shammodels::basegodunov::modules
+} // namespace shammodels::common::modules
 
 #undef NODE_EDGES

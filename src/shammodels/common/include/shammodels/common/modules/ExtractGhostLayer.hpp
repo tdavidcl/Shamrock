@@ -29,7 +29,7 @@
     /* ------------------- outputs ------------------- */                                          \
     X_RW(shamrock::solvergraph::PatchDataLayerDDShared, ghost_layer)
 
-namespace shammodels::basegodunov::modules {
+namespace shammodels::common::modules {
 
     class ExtractGhostLayer : public shamrock::solvergraph::INode {
         std::shared_ptr<shamrock::patch::PatchDataLayerLayout> ghost_layer_layout;
@@ -47,6 +47,6 @@ namespace shammodels::basegodunov::modules {
 
         virtual std::string _impl_get_tex() const;
     };
-} // namespace shammodels::basegodunov::modules
+} // namespace shammodels::common::modules
 
 #undef NODE_EDGES

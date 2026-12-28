@@ -13,9 +13,9 @@
  * @brief
  */
 
-#include "shammodels/ramses/modules/FuseGhostLayer.hpp"
+#include "shammodels/common/modules/FuseGhostLayer.hpp"
 
-void shammodels::basegodunov::modules::FuseGhostLayer::_impl_evaluate_internal() {
+void shammodels::common::modules::FuseGhostLayer::_impl_evaluate_internal() {
     __shamrock_stack_entry();
     auto edges = get_edges();
 
@@ -30,6 +30,4 @@ void shammodels::basegodunov::modules::FuseGhostLayer::_impl_evaluate_internal()
         });
 }
 
-std::string shammodels::basegodunov::modules::FuseGhostLayer::_impl_get_tex() const {
-    return "TODO";
-}
+std::string shammodels::common::modules::FuseGhostLayer::_impl_get_tex() const { return "TODO"; }

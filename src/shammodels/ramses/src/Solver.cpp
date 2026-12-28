@@ -22,6 +22,10 @@
 #include "shambase/overloaded.hpp"
 #include "shamalgs/collective/gather_str.hpp"
 #include "shamcomm/logs.hpp"
+#include "shammodels/common/modules/ExtractGhostLayer.hpp"
+#include "shammodels/common/modules/FindGhostLayerIndices.hpp"
+#include "shammodels/common/modules/FuseGhostLayer.hpp"
+#include "shammodels/common/modules/TransformGhostLayer.hpp"
 #include "shammodels/common/timestep_report.hpp"
 #include "shammodels/ramses/Solver.hpp"
 #include "shammodels/ramses/SolverConfig.hpp"
@@ -56,12 +60,9 @@
 #include "shammodels/ramses/modules/EulerTimeDerivativeDust.hpp"
 #include "shammodels/ramses/modules/EulerTimeDerivativeGasAdiabatic.hpp"
 #include "shammodels/ramses/modules/EulerTimeDerivativeGasBarotropic.hpp"
-#include "shammodels/ramses/modules/ExtractGhostLayer.hpp"
 #include "shammodels/ramses/modules/FindBlockNeigh.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerIndices.hpp"
 #include "shammodels/ramses/modules/ForwardEulerDust.hpp"
 #include "shammodels/ramses/modules/ForwardEulerGas.hpp"
-#include "shammodels/ramses/modules/FuseGhostLayer.hpp"
 #include "shammodels/ramses/modules/InterpolateToFace.hpp"
 #include "shammodels/ramses/modules/NodeBiCGSTABLoop.hpp"
 #include "shammodels/ramses/modules/NodeCGLoop.hpp"
@@ -70,7 +71,6 @@
 #include "shammodels/ramses/modules/SlopeLimitedGradient.hpp"
 #include "shammodels/ramses/modules/SumFluxDust.hpp"
 #include "shammodels/ramses/modules/SumFluxHydro.hpp"
-#include "shammodels/ramses/modules/TransformGhostLayer.hpp"
 #include "shammodels/ramses/modules/reorder_amr_blocks_sequence.hpp"
 #include "shammodels/ramses/solvegraph/OrientedAMRGraphEdge.hpp"
 #include "shamrock/io/LegacyVtkWriter.hpp"
@@ -395,7 +395,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
         "idx_in_ghost", "idx_in_ghost");
 
     storage.ghost_layers_candidates_edge = std::make_shared<
-        shamrock::solvergraph::DDSharedScalar<modules::GhostLayerCandidateInfos>>(
+        shamrock::solvergraph::DDSharedScalar<common::modules::GhostLayerCandidateInfos>>(
         "ghost_layers_candidates", "ghost_layers_candidates");
 
     storage.patch_rank_owner = std::make_shared<shamrock::solvergraph::RankGetter>(
@@ -792,16 +792,16 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
 
     auto cfg_bc_to_geom = [](BCConfig::GhostType ghost_type) {
         switch (ghost_type) {
-        case BCConfig::GhostType::Periodic  : return modules::GhostType::Periodic;
-        case BCConfig::GhostType::Reflective: return modules::GhostType::Reflective;
-        case BCConfig::GhostType::Outflow   : return modules::GhostType::Reflective;
+        case BCConfig::GhostType::Periodic  : return common::modules::GhostType::Periodic;
+        case BCConfig::GhostType::Reflective: return common::modules::GhostType::Reflective;
+        case BCConfig::GhostType::Outflow   : return common::modules::GhostType::Reflective;
         default:
             shambase::throw_with_loc<std::runtime_error>(
                 "Unsupported ghost type: " + std::to_string(static_cast<int>(ghost_type)));
         }
     };
 
-    modules::GhostLayerGenMode ghost_layer_gen_mode{
+    common::modules::GhostLayerGenMode ghost_layer_gen_mode{
         cfg_bc_to_geom(solver_config.bc_config.get_x()),
         cfg_bc_to_geom(solver_config.bc_config.get_y()),
         cfg_bc_to_geom(solver_config.bc_config.get_z())};
@@ -813,7 +813,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
 
     { // Ghost zone finder
 
-        modules::FindGhostLayerCandidates<TgridVec> find_ghost_layer_candidates(
+        common::modules::FindGhostLayerCandidates<TgridVec> find_ghost_layer_candidates(
             ghost_layer_gen_mode);
         find_ghost_layer_candidates.set_edges(
             storage.local_patch_ids,
@@ -825,7 +825,8 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
             std::make_shared<decltype(find_ghost_layer_candidates)>(
                 std::move(find_ghost_layer_candidates)));
 
-        modules::FindGhostLayerIndices<TgridVec> find_ghost_layer_indices(ghost_layer_gen_mode);
+        common::modules::FindGhostLayerIndices<TgridVec> find_ghost_layer_indices(
+            ghost_layer_gen_mode);
         find_ghost_layer_indices.set_edges(
             storage.sim_box_edge,
             storage.source_patches,
@@ -850,9 +851,8 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
         }
 
         {
-            auto extract_gz_node
-                = std::make_shared<shammodels::basegodunov::modules::ExtractGhostLayer>(
-                    ghost_layout_ptr);
+            auto extract_gz_node = std::make_shared<shammodels::common::modules::ExtractGhostLayer>(
+                ghost_layout_ptr);
 
             extract_gz_node->set_edges(
                 storage.merged_patchdata_ghost, storage.idx_in_ghost, storage.exchange_gz_edge);
@@ -861,7 +861,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
 
         {
             auto transform_gz_node = std::make_shared<
-                shammodels::basegodunov::modules::TransformGhostLayer<Tvec, TgridVec>>(
+                shammodels::common::modules::TransformGhostLayer<Tvec, TgridVec>>(
                 ghost_layer_gen_mode,
                 transform_vec_x,
                 transform_vec_y,
@@ -883,8 +883,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
         }
 
         {
-            auto fuse_gz_node
-                = std::make_shared<shammodels::basegodunov::modules::FuseGhostLayer>();
+            auto fuse_gz_node = std::make_shared<shammodels::common::modules::FuseGhostLayer>();
             fuse_gz_node->set_edges(storage.exchange_gz_edge, storage.merged_patchdata_ghost);
             gz_xchg_sequence.push_back(std::move(fuse_gz_node));
         }

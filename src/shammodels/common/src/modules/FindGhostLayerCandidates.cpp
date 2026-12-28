@@ -17,12 +17,11 @@
 #include "shambase/exception.hpp"
 #include "shammath/AABB.hpp"
 #include "shammath/paving_function.hpp"
-#include "shammodels/ramses/modules/FindGhostLayerCandidates.hpp"
+#include "shammodels/common/modules/FindGhostLayerCandidates.hpp"
 #include <stdexcept>
 
 template<class TgridVec>
-void shammodels::basegodunov::modules::FindGhostLayerCandidates<
-    TgridVec>::_impl_evaluate_internal() {
+void shammodels::common::modules::FindGhostLayerCandidates<TgridVec>::_impl_evaluate_internal() {
     __shamrock_stack_entry();
     auto edges = get_edges();
 
@@ -77,8 +76,7 @@ void shammodels::basegodunov::modules::FindGhostLayerCandidates<
 }
 
 template<class TgridVec>
-std::string shammodels::basegodunov::modules::FindGhostLayerCandidates<TgridVec>::_impl_get_tex()
-    const {
+std::string shammodels::common::modules::FindGhostLayerCandidates<TgridVec>::_impl_get_tex() const {
     std::string tex = R"tex(
         Find Ghost Layer Candidates
 
@@ -120,4 +118,4 @@ std::string shammodels::basegodunov::modules::FindGhostLayerCandidates<TgridVec>
     return tex;
 }
 
-template class shammodels::basegodunov::modules::FindGhostLayerCandidates<i64_3>;
+template class shammodels::common::modules::FindGhostLayerCandidates<i64_3>;

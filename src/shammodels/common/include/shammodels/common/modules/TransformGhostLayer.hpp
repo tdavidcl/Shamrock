@@ -10,43 +10,55 @@
 #pragma once
 
 /**
- * @file FindGhostLayerIndices.hpp
+ * @file TransformGhostLayer.hpp
  * @author Timothée David--Cléris (tim.shamrock@proton.me)
- * @brief
+ * @brief Field variant object to instanciate a variant on the patch types
+ * @date 2023-07-31
  */
 
-#include "shammodels/ramses/modules/FindGhostLayerCandidates.hpp"
-#include "shamrock/solvergraph/DDSharedBuffers.hpp"
+#include "shammodels/common/modules/FindGhostLayerCandidates.hpp"
+#include "shamrock/solvergraph/DDSharedScalar.hpp"
+#include "shamrock/solvergraph/PatchDataLayerDDShared.hpp"
+#include "shamrock/solvergraph/ScalarEdge.hpp"
 #include "shamsolvergraph/node/INodeMacros.hpp"
 
 #define NODE_EDGES(X_RO, X_RW)                                                                     \
     /* ------------------- inputs ------------------- */                                           \
     X_RO(shamrock::solvergraph::ScalarEdge<shammath::AABB<TgridVec>>, sim_box)                     \
-    X_RO(shamrock::solvergraph::IPatchDataLayerRefs, patch_data_layers)                            \
     X_RO(shamrock::solvergraph::DDSharedScalar<GhostLayerCandidateInfos>, ghost_layers_candidates) \
-    X_RO(shamrock::solvergraph::ScalarsEdge<shammath::AABB<TgridVec>>, patch_boxes)                \
                                                                                                    \
     /* ------------------- outputs ------------------- */                                          \
-    X_RW(shamrock::solvergraph::DDSharedBuffers<u32>, idx_in_ghost)
+    X_RW(shamrock::solvergraph::PatchDataLayerDDShared, ghost_layer)
 
-namespace shammodels::basegodunov::modules {
+namespace shammodels::common::modules {
 
-    template<class TgridVec>
-    class FindGhostLayerIndices : public shamrock::solvergraph::INode {
+    template<class Tvec, class TgridVec>
+    class TransformGhostLayer : public shamrock::solvergraph::INode {
 
         GhostLayerGenMode mode;
+        bool transform_vec_x = true;
+        bool transform_vec_y = true;
+        bool transform_vec_z = true;
+        std::shared_ptr<shamrock::patch::PatchDataLayerLayout> ghost_layer_layout;
 
         public:
-        FindGhostLayerIndices(GhostLayerGenMode mode) : mode(mode) {}
+        TransformGhostLayer(
+            GhostLayerGenMode mode,
+            bool transform_vec_x,
+            bool transform_vec_y,
+            bool transform_vec_z,
+            std::shared_ptr<shamrock::patch::PatchDataLayerLayout> ghost_layer_layout)
+            : mode(mode), transform_vec_x(transform_vec_x), transform_vec_y(transform_vec_y),
+              transform_vec_z(transform_vec_z), ghost_layer_layout(ghost_layer_layout) {}
 
         EXPAND_NODE_EDGES(NODE_EDGES)
 
         void _impl_evaluate_internal();
 
-        inline virtual std::string _impl_get_label() const { return "FindGhostLayerIndices"; };
+        inline virtual std::string _impl_get_label() const { return "TransformGhostLayer"; };
 
         virtual std::string _impl_get_tex() const;
     };
-} // namespace shammodels::basegodunov::modules
+} // namespace shammodels::common::modules
 
 #undef NODE_EDGES
