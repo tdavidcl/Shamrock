@@ -45,10 +45,6 @@ namespace shammodels::zeus::modules {
             const std::shared_ptr<shamrock::patch::PatchDataLayerLayout> &pdl_ptr,
             shambase::DistributedDataShared<shamrock::patch::PatchDataLayer> &&interf);
 
-        template<class T>
-        shambase::DistributedDataShared<PatchDataField<T>> communicate_pdat_field(
-            shambase::DistributedDataShared<PatchDataField<T>> &&interf);
-
         template<class T, class Tmerged>
         shambase::DistributedData<Tmerged> merge_native(
             shambase::DistributedDataShared<T> &&interfs,
@@ -57,9 +53,6 @@ namespace shammodels::zeus::modules {
             std::function<void(Tmerged &, T &)> appender);
 
         void exchange_ghost();
-
-        template<class T>
-        shamrock::ComputeField<T> exchange_compute_field(shamrock::ComputeField<T> &in);
 
         private:
         inline PatchScheduler &scheduler() { return shambase::get_check_ref(context.sched); }
