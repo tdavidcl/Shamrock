@@ -80,13 +80,26 @@ class ShamEnvBuild(build_ext):
         subprocess.run(["bash", "-c", cmd], check=True)
 
 
+def get_version() -> str:
+    """Get the version from cmake/ShamVersioning.cmake, as a PEP 440 compliant string."""
+
+    # The environment may be what provides cmake. Its logs go to stderr to keep only the version.
+    cmd = 'source ./activate >&2 && cmake -P "$SHAMROCK_DIR/cmake/ShamVersioning.cmake"'
+    res = subprocess.run(["bash", "-c", cmd], check=True, stdout=subprocess.PIPE, text=True)
+
+    # PEP 440 only allows alphanumerics separated by dots after the "+" (branch names can have more)
+    base, _, local = res.stdout.strip().partition("+")
+    local = ".".join(re.findall(r"[a-zA-Z0-9]+", local))
+    return f"{base}+{local}" if local else base
+
+
 # start allow utf-8
 
 # The information here can also be placed in setup.cfg - better separation of
 # logic and declaration, and simpler if you include description/version in a file.
 setup(
     name="shamrock",
-    version="2026.12.0",
+    version=get_version(),
     author="Timothée David--Cléris",
     author_email="tim.shamrock@proton.me",
     description="SHAMROCK Code for astrophysics",

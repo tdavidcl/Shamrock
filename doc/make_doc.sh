@@ -1,5 +1,9 @@
 #!/bin/sh
 
+# Used by doxygen/dox.conf
+SHAMROCK_VERSION="$(cmake -P ../cmake/ShamVersioning.cmake)" || exit 1
+export SHAMROCK_VERSION
+
 cd doxygen
 
 i=1

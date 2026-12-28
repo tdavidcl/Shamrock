@@ -31,14 +31,12 @@ include(AreSubmoduleClones)
 # Shamrock versioning
 ################################
 
-set(SHAMROCK_VERSION_MAJOR 2026)
-set(SHAMROCK_VERSION_MINOR 12)
-set(SHAMROCK_VERSION_PATCH 0)
+# The version number is defined there (and only there)
+include(ShamVersioning)
 
 project(Shamrock
         VERSION ${SHAMROCK_VERSION_MAJOR}.${SHAMROCK_VERSION_MINOR}.${SHAMROCK_VERSION_PATCH}
 )
-include(ShamVersioning)
 
 ######################
 # Platform specfics

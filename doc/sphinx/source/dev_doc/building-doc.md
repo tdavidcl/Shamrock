@@ -54,6 +54,7 @@ generate_sphinx_doc_with_examples
 
 Just do
 ```bash
+export SHAMROCK_VERSION=$(cmake -P ../cmake/ShamVersioning.cmake)
 (cd ../doc/doxygen && doxygen dox.conf)
 ```
 

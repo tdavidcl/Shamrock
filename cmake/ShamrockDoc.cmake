@@ -21,7 +21,8 @@ if(DOXYGEN_FOUND)
     add_custom_target(
         shamrock_doc_doxygen
         COMMAND ${CMAKE_COMMAND} -E echo "Generating Doxygen documentation..."
-        COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_SOURCE_DIR}/doc/doxygen/dox.conf
+        COMMAND ${CMAKE_COMMAND} -E env "SHAMROCK_VERSION=${SHAMROCK_VERSION_STRING}"
+                ${DOXYGEN_EXECUTABLE} ${CMAKE_SOURCE_DIR}/doc/doxygen/dox.conf
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/doc/doxygen
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/doc/doxygen/html
                 ${CMAKE_BINARY_DIR}/doc/doxygen
