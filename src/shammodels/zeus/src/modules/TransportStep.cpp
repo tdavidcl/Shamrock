@@ -16,7 +16,6 @@
 
 #include "shammodels/zeus/modules/TransportStep.hpp"
 #include "shammath/slopeLimiter.hpp"
-#include "shammodels/zeus/modules/GhostZones.hpp"
 #include "shammodels/zeus/modules/ValueLoader.hpp"
 #include "shamrock/scheduler/SchedulerUtility.hpp"
 
@@ -603,33 +602,6 @@ void shammodels::zeus::modules::TransportStep<Tvec, TgridVec>::compute_face_cent
             buf_vel.complete_event_state(e);
         }
     });
-}
-
-template<class Tvec, class TgridVec>
-void shammodels::zeus::modules::TransportStep<Tvec, TgridVec>::exchange_face_centered_gz() {
-
-    StackEntry stack_loc{};
-
-    using namespace shamrock;
-    using Tscal8 = sycl::vec<Tscal, 8>;
-
-    ComputeField<Tscal8> &Qstar_x_in = storage.Qstar_x.get();
-    ComputeField<Tscal8> &Qstar_y_in = storage.Qstar_y.get();
-    ComputeField<Tscal8> &Qstar_z_in = storage.Qstar_z.get();
-
-    modules::GhostZones gz(context, solver_config, storage);
-
-    auto Qstar_x_out = gz.exchange_compute_field(Qstar_x_in);
-    auto Qstar_y_out = gz.exchange_compute_field(Qstar_y_in);
-    auto Qstar_z_out = gz.exchange_compute_field(Qstar_z_in);
-
-    storage.Qstar_x.reset();
-    storage.Qstar_y.reset();
-    storage.Qstar_z.reset();
-
-    storage.Qstar_x.set(std::move(Qstar_x_out));
-    storage.Qstar_y.set(std::move(Qstar_y_out));
-    storage.Qstar_z.set(std::move(Qstar_z_out));
 }
 
 template<class Tvec, class TgridVec>

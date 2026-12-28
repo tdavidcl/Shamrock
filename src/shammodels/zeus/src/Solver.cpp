@@ -438,8 +438,6 @@ auto shammodels::zeus::Solver<Tvec, TgridVec>::evolve_once(Tscal t_current, Tsca
     storage.Q_ym.reset();
     storage.Q_zm.reset();
 
-    transport.exchange_face_centered_gz();
-
     if (do_debug_dump) {
         using Tscal8 = sycl::vec<Tscal, 8>;
         scheduler().for_each_patchdata_nonempty([&](Patch p, PatchDataLayer &pdat) {

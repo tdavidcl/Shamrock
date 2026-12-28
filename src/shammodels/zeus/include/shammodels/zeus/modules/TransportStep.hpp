@@ -55,8 +55,6 @@ namespace shammodels::zeus::modules {
 
         void compute_face_centered_moments(Tscal dt);
 
-        void exchange_face_centered_gz();
-
         void compute_flux();
 
         void compute_stencil_flux();
