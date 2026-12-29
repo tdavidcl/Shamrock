@@ -239,7 +239,7 @@ def render_cell(text, code, line, result):
         return rst
     for name in result["images"]:
         if name.endswith(".mp4"):
-            rst += directive("video", f"images/{name}", autoplay="", loop="")
+            rst += directive("video", f"images/{name}", autoplay="", loop="", width="100%")
         else:
             rst += directive("image", f"images/{name}")
     if result["output"].strip():
