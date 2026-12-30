@@ -2257,7 +2257,8 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
     }
 
     shamrock::solvergraph::OperationSequence seq("Solver", std::move(solver_sequence));
-    storage.solver_sequence = std::make_shared<decltype(seq)>(std::move(seq));
+    // registered so that graph traversals (e.g. get_bibliography) reach every node of the step
+    storage.solver_sequence = graph.register_node("solver_sequence", std::move(seq));
 
     ////////////////////////////////////////////////////////////////////////////////
     /// AMR blocks reordering
@@ -2428,7 +2429,7 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
         shamrock::solvergraph::OperationSequence seq_amr_criterion(
             "AMR refinement criterion", std::move(amr_criterion_nodes));
         storage.amr_criterion_sequence
-            = std::make_shared<decltype(seq_amr_criterion)>(std::move(seq_amr_criterion));
+            = graph.register_node("amr_criterion_sequence", std::move(seq_amr_criterion));
     }
 
     if (false) {
