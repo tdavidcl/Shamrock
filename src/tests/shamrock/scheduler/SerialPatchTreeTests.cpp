@@ -169,16 +169,6 @@ namespace {
         return a.x() == b.x() && a.y() == b.y() && a.z() == b.z();
     }
 
-    template<class T>
-    std::vector<T> buf_to_vec(sycl::buffer<T> &buf, u32 len) {
-        std::vector<T> ret(len);
-        sycl::host_accessor acc{buf, sycl::read_only};
-        for (u32 i = 0; i < len; i++) {
-            ret[i] = acc[i];
-        }
-        return ret;
-    }
-
     template<class Tvec>
     void test_compute_patch_owner(
         std::array<u32, 3> root_grid, u32 base_level, u32 extra_splits, u32 seed) {
@@ -191,7 +181,8 @@ namespace {
         auto [ptree, leaves, transform, dom]
             = make_test_tree<Tvec>(eng, root_grid, base_level, extra_splits, domain);
 
-        SerialPatchTree<Tvec> sptree(ptree, transform);
+        SerialPatchTree<Tvec> sptree(
+            ptree, transform, shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
 
         using PtNode = typename SerialPatchTree<Tvec>::PtNode;
@@ -278,12 +269,12 @@ namespace {
             sham::DeviceBuffer<Tvec> pos_buf(len, dev_sched);
             pos_buf.copy_from_stdvec(pos);
 
-            sycl::buffer<u64> ref_buf = sptree.compute_patch_owner(dev_sched, pos_buf, len);
-            sycl::buffer<u64> new_buf = sptree.compute_patch_owner(
+            sham::DeviceBuffer<u64> ref_buf = sptree.compute_patch_owner(dev_sched, pos_buf, len);
+            sham::DeviceBuffer<u64> new_buf = sptree.compute_patch_owner(
                 dev_sched, pos_buf, len, cur_p.id_patch, box.lower, box.upper);
 
-            std::vector<u64> ref = buf_to_vec(ref_buf, len);
-            std::vector<u64> res = buf_to_vec(new_buf, len);
+            std::vector<u64> ref = ref_buf.copy_to_stdvec();
+            std::vector<u64> res = new_buf.copy_to_stdvec();
 
             for (u32 i = 0; i < len; i++) {
                 bool in = Patch::is_in_patch_converted(pos[i], box.lower, box.upper);
@@ -385,7 +376,8 @@ namespace {
         auto [ptree, leaves, transform, dom]
             = make_test_tree<Tvec>(eng, {1, 1, 1}, base_level, extra_splits, domain);
 
-        SerialPatchTree<Tvec> sptree(ptree, transform);
+        SerialPatchTree<Tvec> sptree(
+            ptree, transform, shamsys::instance::get_compute_scheduler_ptr());
         u64 tree_bytes = u64(sptree.get_element_count())
                          * (sizeof(typename SerialPatchTree<Tvec>::PtNode) + sizeof(u64));
 
@@ -428,7 +420,7 @@ namespace {
                 q.q.wait();
                 shambase::Timer t;
                 t.start();
-                sycl::buffer<u64> buf
+                sham::DeviceBuffer<u64> buf
                     = (new_version)
                           ? sptree.compute_patch_owner(
                                 dev_sched, pos_buf, npart, cur_p.id_patch, box.lower, box.upper)
@@ -537,7 +529,8 @@ NEW_TEST(Benchmark, "shamrock/scheduler/SerialPatchTree:benchmark", 1) {
         for (u32 rep = 0; rep < rep_count; rep++) {
             shambase::Timer timer_build;
             timer_build.start();
-            SerialPatchTree<f64_3> sptree(ptree, transform);
+            SerialPatchTree<f64_3> sptree(
+                ptree, transform, shamsys::instance::get_compute_scheduler_ptr());
             timer_build.stop();
 
             shambase::Timer timer_attach_buf;
@@ -634,7 +627,8 @@ namespace {
         shamrock::patch::PatchCoordTransform<Tvec> transform(
             {{0, 0, 0}, {max_coord + 1, max_coord + 1, max_coord + 1}}, domain);
 
-        SerialPatchTree<Tvec> sptree(ptree, transform);
+        SerialPatchTree<Tvec> sptree(
+            ptree, transform, shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
 
         REQUIRE_EQUAL(sptree.get_element_count(), ptree.tree.size());
@@ -654,9 +648,8 @@ namespace {
                    && sycl::fabs(a.z() - b.z()) <= tol.z();
         };
 
-        sycl::host_accessor tree{shambase::get_check_ref(sptree.serial_tree_buf), sycl::read_only};
-        sycl::host_accessor lpid{
-            shambase::get_check_ref(sptree.linked_patch_ids_buf), sycl::read_only};
+        auto tree = sptree.serial_tree_buf.copy_to_stdvec();
+        auto lpid = sptree.linked_patch_ids_buf.copy_to_stdvec();
 
         // (key in the patch tree, id in the serial tree)
         std::vector<std::pair<u64, u64>> stack;
@@ -766,9 +759,8 @@ namespace {
         SerialPatchTree<f64_3> &sptree,
         const shamrock::patch::PatchField<T> &pfield,
         Func reducer) {
-        sycl::host_accessor tree{shambase::get_check_ref(sptree.serial_tree_buf), sycl::read_only};
-        sycl::host_accessor lpid{
-            shambase::get_check_ref(sptree.linked_patch_ids_buf), sycl::read_only};
+        auto tree = sptree.serial_tree_buf.copy_to_stdvec();
+        auto lpid = sptree.linked_patch_ids_buf.copy_to_stdvec();
 
         std::vector<T> ret(sptree.get_element_count());
         std::function<T(u64)> eval = [&](u64 id) -> T {
@@ -878,7 +870,8 @@ namespace {
 /// Compare to hard-coded values
 NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:regression", 1) {
     PatchTree ptree = make_two_level_tree();
-    SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+    SerialPatchTree<f64_3> sptree(
+        ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
     sptree.attach_buf();
     REQUIRE_EQUAL(sptree.get_element_count(), 17);
     REQUIRE_EQUAL(sptree.get_level_count(), 2);
@@ -923,7 +916,8 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:co
 
     for (auto [nroots, base_level, nops] : cases) {
         PatchTree ptree = make_random_tree(eng, nroots, base_level, nops);
-        SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+        SerialPatchTree<f64_3> sptree(
+            ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
 
         check_tree_field(sptree, make_random_patch_field<f64>(eng, ptree), reduce_max);
@@ -956,7 +950,8 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:ed
 
     { // a single patch : the root is a leaf, there is nothing to reduce
         PatchTree ptree = make_uniform_tree(0);
-        SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+        SerialPatchTree<f64_3> sptree(
+            ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
         auto pfield = make_field(ptree, [](u64) {
             return 42.5;
@@ -968,7 +963,8 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:ed
     { // several roots that are all leaves
         std::mt19937 eng(1);
         PatchTree ptree = make_random_tree(eng, 4, 0, 0);
-        SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+        SerialPatchTree<f64_3> sptree(
+            ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
         REQUIRE_EQUAL(sptree.get_level_count(), 0);
         check_tree_field(
@@ -985,7 +981,8 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:ed
     { // empty patches hold the lowest value (as in the solvers), it must reach the root and must
       // not be replaced by the 0 that the internal nodes are initialized with
         PatchTree ptree = make_uniform_tree(2);
-        SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+        SerialPatchTree<f64_3> sptree(
+            ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
         sptree.attach_buf();
 
         auto all_empty = make_field(ptree, [&](u64) {
@@ -1007,7 +1004,8 @@ NEW_TEST(Unittest, "shamrock/scheduler/SerialPatchTree::make_patch_tree_field:ed
 
     { // errors
         PatchTree ptree = make_uniform_tree(1);
-        SerialPatchTree<f64_3> sptree(ptree, make_unit_transform());
+        SerialPatchTree<f64_3> sptree(
+            ptree, make_unit_transform(), shamsys::instance::get_compute_scheduler_ptr());
         auto pfield = make_field(ptree, [](u64) {
             return 1.;
         });
