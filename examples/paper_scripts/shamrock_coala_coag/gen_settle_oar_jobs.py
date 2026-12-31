@@ -16,7 +16,7 @@ import os
 import stat
 
 # grid of runs
-lz_list = [64, 128]
+lz_list = [32, 64, 128]
 ndust_list = [10, 20, 30, 40, 50]
 
 # run duration after injection and time between two analysis, in t_orb
