@@ -43,7 +43,9 @@ SINGLE_COLUMN_WIDTH = 3.4  # inches (A&A column); double column: 7.0
 DOUBLE_COLUMN_WIDTH = 7.0
 DPI = 250
 
+import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
+import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
@@ -61,6 +63,20 @@ OUT_FOLDER = f"_to_trash/local_box_{RUN}/"
 
 # times of the columns, (t - t_inj) / T_orb; snapshot j is at t = j DT_ANALYSIS_ORB T_orb
 TIMES_ORB = [0, 50, 150, 300, 1000]
+
+# |z|/H bins
+N_ZBINS = 10
+ZH_MAX = 2.0
+ZH_EDGES = np.linspace(0, ZH_MAX, N_ZBINS + 1)
+# a |z|/H bin curve is dashed when more than this fraction of its slices is in an invalid
+# region (which of the validity masks count depends on the figure)
+FLAG_FRAC = 0.5
+
+
+# |z|/H bins: plasma truncated so that the last bin is orange, not pale yellow
+ZBIN_CMAP = mcolors.ListedColormap(plt.colormaps["plasma"](np.linspace(0, 0.92, 256)))
+ZBIN_NORM = mcolors.BoundaryNorm(ZH_EDGES, ZBIN_CMAP.N)
+
 
 MASK_STYLES = {
     "tva": dict(color="darkgreen", hatch="////"),
@@ -213,6 +229,39 @@ def panel_data(dic):
         masks=masks,
         range_plot=range_plot,
     )
+
+
+def eps_z_bins(dic):
+    """From the slice averaged map, for each |z|/H bin:
+    eps (N_ZBINS, ndust), a_crit (N_ZBINS,) the grain size where St = St_tva_max (geometric
+    mean over the slices), flag_frac (N_ZBINS,) fraction of the slices with the last bin or
+    the Delta v_eff mask active, mask_frac {mask: (N_ZBINS,)} fraction of the slices with each
+    mask active"""
+    p = panel_data(dic)
+    filled = p["count_z"] > 0
+    with np.errstate(invalid="ignore"):
+        rho_g_z = np.histogram(p["z"], bins=p["z_edges"], weights=p["rho_g"])[0] / p["count_z"]
+    zh = np.abs(p["z_centers"]) / dic["H"]
+    ib = np.digitize(zh, ZH_EDGES) - 1  # bin of each slice centre
+    eps = np.full((N_ZBINS, p["rho_d_j_z"].shape[0]), np.nan)
+    a_crit = np.full(N_ZBINS, np.nan)
+    flag_frac = np.zeros(N_ZBINS)
+    flagged = p["masks"]["last_bin"] | p["masks"]["frag"]
+    mask_frac = {k: np.zeros(N_ZBINS) for k in p["masks"]}
+    log_St0 = np.log10(dic["St_tva_max"])
+    for b in range(N_ZBINS):
+        sel = (ib == b) & filled
+        if sel.any():
+            eps[b] = p["rho_d_j_z"][:, sel].mean(axis=1) / rho_g_z[sel].mean()
+            log_a = [
+                np.interp(log_St0, np.log10(p["St_z_a"][:, i]), np.log10(p["a_St"]))
+                for i in np.flatnonzero(sel)
+            ]
+            a_crit[b] = 10 ** np.mean(log_a)
+            flag_frac[b] = flagged[sel].mean()
+            for k, msk in p["masks"].items():
+                mask_frac[k][b] = msk[sel].mean()
+    return eps, a_crit, flag_frac, mask_frac
 
 
 class HandlerHatch(HandlerBase):
