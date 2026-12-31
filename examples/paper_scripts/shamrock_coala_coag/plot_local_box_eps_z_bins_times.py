@@ -15,8 +15,7 @@ is plotted against the grain size a_j (bin centres), one line per |z|/H bin.
 
 This script only reads the per-snapshot analysis files written by
 ``run_dustysettle_coala.py``, in the run folders created by ``gen_settle_oar_jobs.py``. Run it
-like ``plot_local_box_vert_slice_dens_times.py`` (same folder, same environment variables),
-which it imports:
+like ``plot_local_box_vert_slice_dens_times.py`` (same folder, same environment variables):
 ```bash
 cd build
 LZ=128 NDUST=50 python3 ../examples/paper_scripts/shamrock_coala_coag/plot_local_box_eps_z_bins_times.py
@@ -25,18 +24,14 @@ The figure is written in ``_to_trash/local_box_lz{LZ}_nd{NDUST}/``.
 """
 
 import os
-import sys
 
-# the import of plot_local_box_vert_slice_dens_times also sets the paper rcParams
-# (explicit path, so that it also works with python -I)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import cm
 from matplotlib.lines import Line2D
-from plot_local_box_vert_slice_dens_times import (
+from plot_local_box_common import (
     DOUBLE_COLUMN_WIDTH,
     DPI,
     MASK_STYLES,
