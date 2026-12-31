@@ -21,11 +21,14 @@ cd build
 LZ=128 NDUST=50 python3 ../examples/paper_scripts/shamrock_coala_coag/plot_local_box_amean_z_bins.py
 ```
 The figure is written in ``_to_trash/local_box_lz{LZ}_nd{NDUST}/``.
+The z slice averages of each snapshot are cached in the ``binned_mean_grain_size`` folder there,
+shared with ``plot_local_box_eps_z_bins_times.py`` (delete it to redo them).
 """
 
 import glob
 import os
 import sys
+import zipfile
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -43,7 +46,7 @@ from plot_local_box_common import (
     ZBIN_NORM,
     ZH_EDGES,
     eps_z_bins,
-    load_analysis_dic,
+    load_slice_averages,
 )
 
 TMAX_ORB = 1000  # end of the time axis, (t - t_inj) / T_orb
@@ -54,13 +57,17 @@ def load_series():
     pattern = os.path.join(DUMP_FOLDER, "analysis", "analysis_*.npz")
     t, a_mean, flag = [], [], []
     for fn in sorted(glob.glob(pattern)):
-        dic = load_analysis_dic(fn)
-        if not np.any(dic["s_j"]):
+        try:
+            avg = load_slice_averages(fn)
+        except (EOFError, zipfile.BadZipFile):
+            print(f"  {os.path.basename(fn)}: skipped, incomplete file")  # being written by the run
+            continue
+        if not np.any(avg["rho_d_j_z"] > 0):
             continue  # before the dust injection
-        eps, _, _, mask_frac = eps_z_bins(dic)
+        eps, _, _, mask_frac = eps_z_bins(avg)
         eps = np.nan_to_num(eps)
-        t.append((dic["t"] - dic["tinject"]) / (2 * np.pi / dic["omega_k"]))
-        a_mean.append(eps @ dic["grain_size_si"] / eps.sum(axis=1))
+        t.append((avg["t"] - avg["tinject"]) / (2 * np.pi / avg["omega_k"]))
+        a_mean.append(eps @ avg["grain_size_si"] / eps.sum(axis=1))
         # invalid: any of the validity masks on more than FLAG_FRAC of the slices of the bin
         frac = np.max([mask_frac[k] for k in ("tva", "last_bin", "frag")], axis=0)
         flag.append(frac > FLAG_FRAC)

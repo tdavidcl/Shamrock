@@ -60,6 +60,9 @@ TINJECT_ORB = 2.0  # t_inj / T_orb in run_dustysettle_coala.py
 RUN = f"lz{LZ}_nd{NDUST}"
 DUMP_FOLDER = f"runs_settle/{RUN}/_to_trash/dusty_settle_{LZ}_coala_True/dump/"
 OUT_FOLDER = f"_to_trash/local_box_{RUN}/"
+# cache of the z slice averages of each snapshot, see load_slice_averages
+CACHE_FOLDER = os.path.join(OUT_FOLDER, "binned_mean_grain_size")
+CACHE_VERSION = 1  # increase it when slice_averages changes, to redo the cached files
 
 # times of the columns, (t - t_inj) / T_orb; snapshot j is at t = j DT_ANALYSIS_ORB T_orb
 TIMES_ORB = [0, 50, 150, 300, 1000]
@@ -72,11 +75,9 @@ ZH_EDGES = np.linspace(0, ZH_MAX, N_ZBINS + 1)
 # region (which of the validity masks count depends on the figure)
 FLAG_FRAC = 0.5
 
-
 # |z|/H bins: plasma truncated so that the last bin is orange, not pale yellow
 ZBIN_CMAP = mcolors.ListedColormap(plt.colormaps["plasma"](np.linspace(0, 0.92, 256)))
 ZBIN_NORM = mcolors.BoundaryNorm(ZH_EDGES, ZBIN_CMAP.N)
-
 
 MASK_STYLES = {
     "tva": dict(color="darkgreen", hatch="////"),
@@ -104,39 +105,27 @@ def compute_delta_v_eff(s_j, delta_v):
         return numer / denom
 
 
-def compute_validity_masks_z(dic, z_edges, z, rho, rho_d_j, cs, delta_v_eff):
-    """Per z slice mask (copy of the run script, without the empty slice filling,
-    which does not matter for mass weighted fractions)"""
-    ndust = rho_d_j.shape[1]
-    rho_d = np.sum(rho_d_j, axis=1)
-
-    def slice_sum(w):
-        return np.histogram(z, bins=z_edges, weights=w)[0]
-
-    count_z = np.histogram(z, bins=z_edges)[0]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        rho_d_z = slice_sum(rho_d)
-        rho_d_j_z = np.stack([slice_sum(rho_d_j[:, i]) for i in range(ndust)], axis=1)
-        rho_d_j_z /= count_z[:, None]
-        last_bin_frac_z = slice_sum(rho_d_j[:, -1]) / rho_d_z
-        dv_eff_z = slice_sum(rho_d * np.nan_to_num(delta_v_eff)) / rho_d_z * dic["to_speed"]
-        rho_g_z = slice_sum(rho - rho_d) / count_z
-        cs_z = slice_sum(cs) / count_z
-
+def compute_validity_masks_z(avg):
+    """Per z slice mask, from the slice averages. The empty slices take the mask of the closest
+    non empty one"""
+    count_z, rho_d_j_z = avg["count_z"], avg["rho_d_j_z"]
+    ndust = rho_d_j_z.shape[0]
     St_j_z = np.full((len(count_z), ndust), np.nan)
     for iz in np.flatnonzero(count_z > 0):
-        for i in np.flatnonzero(rho_d_j_z[iz] > dic["rhodust_eps"]):
-            ts = epstein_stopping_time(
-                dic["rho_grains"][i], dic["grain_size"][i], rho_g_z[iz], cs_z[iz], dic["gamma"]
+        for i in np.flatnonzero(rho_d_j_z[:, iz] > avg["rhodust_eps"]):
+            St_j_z[iz, i] = stokes_number(
+                avg, avg["rho_grains"][i], avg["grain_size"][i], avg["rho_g_z"][iz], avg["cs_z"][iz]
             )
-            St_j_z[iz, i] = ts * dic["omega_k"]
 
+    # nan (no dust) compares to False, i.e. not masked
     with np.errstate(invalid="ignore"):
-        return {
-            "tva": np.any(St_j_z > dic["St_tva_max"], axis=1),
-            "last_bin": last_bin_frac_z > dic["last_bin_frac_max"],
-            "frag": dv_eff_z > dic["dv_frag_si"],
+        masks = {
+            "tva": np.any(St_j_z > avg["St_tva_max"], axis=1),
+            "last_bin": avg["last_bin_frac_z"] > avg["last_bin_frac_max"],
+            "frag": avg["dv_eff_z"] * avg["to_speed"] > avg["dv_frag_si"],
         }
+    nearest = nearest_filled(count_z)
+    return {k: m[nearest] for k, m in masks.items()}
 
 
 # ----------------------------------------------------------------------------------------
@@ -147,15 +136,16 @@ def load_analysis_dic(filename):
         return {k: (f[k].item() if f[k].ndim == 0 else f[k]) for k in f.files}
 
 
-def load_snapshots():
-    """Analysis dict of the snapshot at each time of TIMES_ORB"""
+def load_snapshots(load=load_analysis_dic):
+    """Snapshot at each time of TIMES_ORB, read with ``load``: load_analysis_dic (particles) or
+    load_slice_averages (cached z slice averages)"""
     dics = []
     for t_orb in TIMES_ORB:
         j = round((TINJECT_ORB + t_orb) / DT_ANALYSIS_ORB)
         fn = os.path.join(DUMP_FOLDER, "analysis", f"analysis_{j:04d}.npz")
         if not os.path.exists(fn):
             sys.exit(f"missing {fn} (run {RUN}, t - t_inj = {t_orb} T_orb), cwd = {os.getcwd()}")
-        dic = load_analysis_dic(fn)
+        dic = load(fn)
         # a wrong DT_ANALYSIS_ORB would silently pick snapshots at other times
         tt = (dic["t"] - dic["tinject"]) * dic["omega_k"] / (2 * np.pi)
         if abs(tt - t_orb) > 0.5 * DT_ANALYSIS_ORB:
@@ -177,82 +167,124 @@ def stokes_number(dic, rho_grain, a_grain, rho_g, cs):
     return epstein_stopping_time(rho_grain, a_grain, rho_g, cs, dic["gamma"]) * dic["omega_k"]
 
 
-def panel_data(dic):
-    lz, H = dic["lz"], dic["H"]
-    to_dens = dic["to_dens"]
+def slice_averages(dic):
+    """Averages of a snapshot in the lz slices over |z| < 2.5H, in code units (nan in the empty
+    slices), with every field of the snapshot which is not per particle"""
     z, s_j, cs = dic["z"], dic["s_j"], dic["soundspeed"]
     rho = dic["pmass"] * (dic["hfact"] / dic["hpart"]) ** 3
     rho_d_j = s_j**2
     rho_d = rho_d_j.sum(axis=1)
-    ndust = s_j.shape[1]
+    dv_eff = np.nan_to_num(compute_delta_v_eff(s_j, dic["delta_v"]))
 
-    range_plot = 2.5 * H
-    z_edges = np.linspace(-range_plot, range_plot, lz + 1)
-    z_centers = 0.5 * (z_edges[1:] + z_edges[:-1])
+    range_plot = 2.5 * dic["H"]
+    z_edges = np.linspace(-range_plot, range_plot, dic["lz"] + 1)
     count_z = np.histogram(z, bins=z_edges)[0]
 
-    rho_d_j_z = np.zeros((ndust, lz))
-    for i in range(ndust):
-        sum_z = np.histogram(z, bins=z_edges, weights=rho_d_j[:, i] * to_dens)[0]
-        with np.errstate(invalid="ignore"):
-            rho_d_j_z[i] = sum_z / count_z
+    def slice_sum(w):
+        return np.histogram(z, bins=z_edges, weights=w)[0]
 
-    with np.errstate(invalid="ignore"):
-        rho_g_z = np.histogram(z, bins=z_edges, weights=rho - rho_d)[0] / count_z
-        cs_z = np.histogram(z, bins=z_edges, weights=cs)[0] / count_z
-    a_edges = dic["grain_size_si_edges"]
+    per_particle = ("z", "hpart", "soundspeed", "s_j", "ds_j_dt", "delta_v")
+    avg = {k: v for k, v in dic.items() if k not in per_particle}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        avg.update(
+            z_edges=z_edges,
+            count_z=count_z,
+            rho_d_j_z=np.stack([slice_sum(rho_d_j_i) for rho_d_j_i in rho_d_j.T]) / count_z,
+            rho_g_z=slice_sum(rho - rho_d) / count_z,
+            cs_z=slice_sum(cs) / count_z,
+            # dust mass fraction in the last bin and dust mass weighted Delta v_eff
+            last_bin_frac_z=slice_sum(rho_d_j[:, -1]) / slice_sum(rho_d),
+            dv_eff_z=slice_sum(rho_d * dv_eff) / slice_sum(rho_d),
+        )
+    return avg
+
+
+def load_slice_averages(filename):
+    """slice_averages of a snapshot file, cached in CACHE_FOLDER (binned_mean_grain_size_XXXX.npz).
+    The cached file is redone if the snapshot or CACHE_VERSION changed"""
+    j = os.path.basename(filename).removeprefix("analysis_")
+    cached = os.path.join(CACHE_FOLDER, f"binned_mean_grain_size_{j}")
+    stat = os.stat(filename)
+    key = dict(
+        cache_version=CACHE_VERSION, source_size=stat.st_size, source_mtime_ns=stat.st_mtime_ns
+    )
+    if os.path.exists(cached):
+        avg = load_analysis_dic(cached)
+        if all(avg.get(k) == v for k, v in key.items()):
+            return avg
+
+    avg = slice_averages(load_analysis_dic(filename)) | key
+    os.makedirs(CACHE_FOLDER, exist_ok=True)
+    # written then renamed, so that an interrupted script never leaves a truncated file
+    tmp = f"{cached}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        np.savez(f, **avg)
+    os.replace(tmp, cached)
+    return avg
+
+
+def slice_data(avg):
+    """Slice averaged maps (SI densities), St(z, a) and validity masks, from slice_averages"""
+    z_edges, count_z = avg["z_edges"], avg["count_z"]
+    a_edges = avg["grain_size_si_edges"]
     a_St = np.logspace(np.log10(a_edges[0]), np.log10(a_edges[-1]), 200)
-    St_z_a = np.full((len(a_St), lz), np.nan)
+    St_z_a = np.full((len(a_St), len(count_z)), np.nan)
     for iz in np.flatnonzero(count_z > 0):
         St_z_a[:, iz] = stokes_number(
-            dic, dic["rho_grains"][0], a_St * dic["m_to_code"], rho_g_z[iz], cs_z[iz]
+            avg,
+            avg["rho_grains"][0],
+            a_St * avg["m_to_code"],
+            avg["rho_g_z"][iz],
+            avg["cs_z"][iz],
         )
-    St_z_a = St_z_a[:, nearest_filled(count_z)]
-
-    masks = compute_validity_masks_z(
-        dic, z_edges, z, rho, rho_d_j, cs, compute_delta_v_eff(s_j, dic["delta_v"])
-    )
-    nearest = nearest_filled(count_z)
-    masks = {k: m[nearest] for k, m in masks.items()}
-
     return dict(
-        z=z,
+        z_edges=z_edges,
+        z_centers=0.5 * (z_edges[1:] + z_edges[:-1]),
+        count_z=count_z,
+        rho_d_j_z=avg["rho_d_j_z"] * avg["to_dens"],
+        rho_g_z=avg["rho_g_z"] * avg["to_dens"],
+        a_St=a_St,
+        St_z_a=St_z_a[:, nearest_filled(count_z)],
+        masks=compute_validity_masks_z(avg),
+        range_plot=z_edges[-1],
+    )
+
+
+def panel_data(dic):
+    """slice_data of a snapshot, with the densities of each particle"""
+    to_dens = dic["to_dens"]
+    rho = dic["pmass"] * (dic["hfact"] / dic["hpart"]) ** 3
+    rho_d_j = dic["s_j"] ** 2
+    rho_d = rho_d_j.sum(axis=1)
+    return dict(
+        slice_data(slice_averages(dic)),
+        z=dic["z"],
         rho_g=(rho - rho_d) * to_dens,
         rho_d=rho_d * to_dens,
         rho_d_j=rho_d_j * to_dens,
-        z_edges=z_edges,
-        z_centers=z_centers,
-        count_z=count_z,
-        rho_d_j_z=rho_d_j_z,
-        a_St=a_St,
-        St_z_a=St_z_a,
-        masks=masks,
-        range_plot=range_plot,
     )
 
 
-def eps_z_bins(dic):
-    """From the slice averaged map, for each |z|/H bin:
+def eps_z_bins(avg):
+    """From the slice averages (load_slice_averages), for each |z|/H bin:
     eps (N_ZBINS, ndust), a_crit (N_ZBINS,) the grain size where St = St_tva_max (geometric
     mean over the slices), flag_frac (N_ZBINS,) fraction of the slices with the last bin or
     the Delta v_eff mask active, mask_frac {mask: (N_ZBINS,)} fraction of the slices with each
     mask active"""
-    p = panel_data(dic)
+    p = slice_data(avg)
     filled = p["count_z"] > 0
-    with np.errstate(invalid="ignore"):
-        rho_g_z = np.histogram(p["z"], bins=p["z_edges"], weights=p["rho_g"])[0] / p["count_z"]
-    zh = np.abs(p["z_centers"]) / dic["H"]
+    zh = np.abs(p["z_centers"]) / avg["H"]
     ib = np.digitize(zh, ZH_EDGES) - 1  # bin of each slice centre
     eps = np.full((N_ZBINS, p["rho_d_j_z"].shape[0]), np.nan)
     a_crit = np.full(N_ZBINS, np.nan)
     flag_frac = np.zeros(N_ZBINS)
     flagged = p["masks"]["last_bin"] | p["masks"]["frag"]
     mask_frac = {k: np.zeros(N_ZBINS) for k in p["masks"]}
-    log_St0 = np.log10(dic["St_tva_max"])
+    log_St0 = np.log10(avg["St_tva_max"])
     for b in range(N_ZBINS):
         sel = (ib == b) & filled
         if sel.any():
-            eps[b] = p["rho_d_j_z"][:, sel].mean(axis=1) / rho_g_z[sel].mean()
+            eps[b] = p["rho_d_j_z"][:, sel].mean(axis=1) / p["rho_g_z"][sel].mean()
             log_a = [
                 np.interp(log_St0, np.log10(p["St_z_a"][:, i]), np.log10(p["a_St"]))
                 for i in np.flatnonzero(sel)

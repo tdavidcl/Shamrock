@@ -21,6 +21,8 @@ cd build
 LZ=128 NDUST=50 python3 ../examples/paper_scripts/shamrock_coala_coag/plot_local_box_eps_z_bins_times.py
 ```
 The figure is written in ``_to_trash/local_box_lz{LZ}_nd{NDUST}/``.
+The z slice averages of each snapshot are cached in the ``binned_mean_grain_size`` folder there,
+shared with ``plot_local_box_amean_z_bins.py`` (delete it to redo them).
 """
 
 import os
@@ -44,6 +46,7 @@ from plot_local_box_common import (
     ZH_EDGES,
     HandlerHatch,
     eps_z_bins,
+    load_slice_averages,
     load_snapshots,
 )
 
@@ -52,7 +55,7 @@ FADED_ALPHA = 0.2
 
 
 def main():
-    dics = load_snapshots()
+    dics = load_snapshots(load_slice_averages)
     a = dics[0]["grain_size_si"]
     a_edges = dics[0]["grain_size_si_edges"]
 
