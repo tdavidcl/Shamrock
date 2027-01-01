@@ -37,11 +37,12 @@ namespace sham::details {
     template<USMKindTarget target>
     class PoolRegistry {
         std::vector<std::unique_ptr<IUSMPool<target>>> pools; // null = disabled
+        bool closed = false;                                  // see close
 
-        /// null for no_pool, or if the pool is disabled
+        /// null for no_pool, if the pool is disabled, or if the registry is closed
         IUSMPool<target> *find(u32 id) const {
             if (id < pools.size()) {
-                return pools[id].get();
+                return closed ? nullptr : pools[id].get();
             }
             if (id != no_pool) {
                 shambase::throw_with_loc<std::invalid_argument>(sham::format(
@@ -164,6 +165,25 @@ namespace sham::details {
                 pool->free_idle();
             }
         }
+
+        /// Free the idle memory of every pool, then behave as if they were all disabled: memory
+        /// released later is freed directly instead of going back to a pool.
+        void close() {
+            for (auto &pool : pools) {
+                if (pool) {
+                    pool->free_idle();
+                }
+            }
+            closed = true;
+        }
     };
+
+    /// Registry of the pools of this USM target. It must be closed before the end of the SYCL
+    /// runtime, such that no USM memory is left to free for its static destructor.
+    template<USMKindTarget target>
+    PoolRegistry<target> &get_pool_registry();
+
+    /// Close the registries of all the USM targets, must be called while SYCL is still usable
+    void close_pool_registries();
 
 } // namespace sham::details

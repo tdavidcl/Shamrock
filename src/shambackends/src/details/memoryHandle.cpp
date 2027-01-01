@@ -27,11 +27,16 @@
 
 namespace sham::details {
 
-    // TODO: declare get_pool_registry in a header, for now only this file can reach the registry
     template<USMKindTarget target>
     PoolRegistry<target> &get_pool_registry() {
         static PoolRegistry<target> registry;
         return registry;
+    }
+
+    void close_pool_registries() {
+        get_pool_registry<device>().close();
+        get_pool_registry<shared>().close();
+        get_pool_registry<host>().close();
     }
 
     template<USMKindTarget target>
@@ -74,6 +79,10 @@ namespace sham::details {
     }
 
 #ifndef DOXYGEN
+    template PoolRegistry<device> &get_pool_registry<device>();
+    template PoolRegistry<shared> &get_pool_registry<shared>();
+    template PoolRegistry<host> &get_pool_registry<host>();
+
     template TrackedUSMPtr<device> acquire_usm_ptr<device>(
         size_t, const DeviceScheduler_ptr &, std::optional<size_t>, u32);
     template TrackedUSMPtr<shared> acquire_usm_ptr<shared>(
