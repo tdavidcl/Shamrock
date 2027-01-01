@@ -862,8 +862,8 @@ def analyse_and_plot(dic, plot_folder):
     ax_dv.legend(loc="upper right")
 
     ax_dv.set_ylabel(r"$|\Delta v_j|$ [m/s]")
-    ax_dv.set_yscale("log")
-    ax_dv.set_ylim(1e-5, 1e2)
+    ax_dv.set_yscale("symlog", linthresh=1e-4)
+    ax_dv.set_ylim(0, 1e2)
 
     cbar = fig.colorbar(dust_sm, ax=ax_dv)
     cbar.set_label(r"grain size $s$ [m]")
