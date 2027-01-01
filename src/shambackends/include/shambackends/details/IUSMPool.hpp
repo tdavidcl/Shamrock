@@ -40,6 +40,10 @@ namespace sham::details {
             std::optional<size_t> alignment) = 0;
 
         /// Moves from ptr only if it returns true
+        ///
+        /// @todo Incomplete buffers: a pool that reuses memory must decline (return false) when
+        /// ptr.get_events().up_to_date_events is false. NoPool doesn't need this, since it frees
+        /// the memory right away.
         virtual bool try_give_back(TrackedUSMPtr<target> &ptr) = 0;
 
         /// Wait for the events of the idle memory, then free it. The pool stays usable.

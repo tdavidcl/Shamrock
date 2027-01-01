@@ -27,6 +27,7 @@
 
 namespace sham::details {
 
+    // TODO: declare get_pool_registry in a header, for now only this file can reach the registry
     template<USMKindTarget target>
     PoolRegistry<target> &get_pool_registry() {
         static PoolRegistry<target> registry;
