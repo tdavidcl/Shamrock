@@ -42,6 +42,7 @@
  * provides a way to safely allocate, use, and deallocate memory in USM.
  */
 
+#include "shambase/numeric_limits.hpp"
 #include "shambackends/MemPerfInfos.hpp"
 #include "shambackends/USMPtrHolder.hpp"
 #include "shambackends/details/TrackedUSMPtr.hpp"
@@ -50,6 +51,9 @@
 #include <optional>
 
 namespace sham::details {
+
+    inline constexpr u32 default_pool = 0;
+    inline constexpr u32 no_pool      = u32_max;
 
     /**
      * @brief Acquire a tracked USM pointer with at least the given size in bytes.
@@ -66,8 +70,9 @@ namespace sham::details {
     template<USMKindTarget target>
     TrackedUSMPtr<target> acquire_usm_ptr(
         size_t size,
-        std::shared_ptr<DeviceScheduler> dev_sched,
-        std::optional<size_t> alignment = std::nullopt);
+        const std::shared_ptr<DeviceScheduler> &dev_sched,
+        std::optional<size_t> alignment = std::nullopt,
+        u32 pool_id                     = default_pool);
 
     /**
      * @brief Release a tracked USM pointer.
@@ -76,6 +81,6 @@ namespace sham::details {
      * @param tracked_ptr The pointer to release, its pending events are waited for before freeing.
      */
     template<USMKindTarget target>
-    void release_usm_ptr(TrackedUSMPtr<target> &&tracked_ptr);
+    void release_usm_ptr(TrackedUSMPtr<target> &&tracked_ptr, u32 pool_id = default_pool);
 
 } // namespace sham::details
