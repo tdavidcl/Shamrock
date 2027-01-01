@@ -42,14 +42,13 @@ from plot_local_box_common import (
     OUT_FOLDER,
     RUN,
     SINGLE_COLUMN_WIDTH,
+    TMAX_ORB,
     ZBIN_CMAP,
     ZBIN_NORM,
     ZH_EDGES,
     eps_z_bins,
     load_slice_averages,
 )
-
-TMAX_ORB = 1000  # end of the time axis, (t - t_inj) / T_orb
 
 
 def load_series():

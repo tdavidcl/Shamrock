@@ -2,8 +2,9 @@
 Local box (dusty settling with COALA): code shared by the plot_local_box_*.py scripts
 =====================================================================================
 
-Paper style, choice of the run (LZ, NDUST and DT_ANALYSIS_ORB environment variables), loading
-of the analysis snapshots and quantities computed from them. Importing it sets the matplotlib
+Paper style, location of the runs, loading of the analysis snapshots and quantities computed from
+them. The figures of a single run choose it with the LZ and NDUST environment variables, the
+figures comparing the runs use all those of LZ_LIST and NDUST_LIST. Importing it sets the matplotlib
 rcParams of the paper.
 
 The snapshots are the per-snapshot analysis files written by
@@ -12,6 +13,7 @@ The snapshots are the per-snapshot analysis files written by
 relative to the current directory.
 """
 
+import json
 import os
 import sys
 
@@ -50,19 +52,47 @@ import numpy as np
 from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 
-# run to plot, same environment variables as run_dustysettle_coala.py
-LZ = int(os.environ.get("LZ", "128"))
-NDUST = int(os.environ.get("NDUST", "50"))
+# time between two snapshots, same environment variable as run_dustysettle_coala.py
 DT_ANALYSIS_ORB = float(os.environ.get("DT_ANALYSIS_ORB", "2"))
 TINJECT_ORB = 2.0  # t_inj / T_orb in run_dustysettle_coala.py
 
-# run folder of gen_settle_oar_jobs.py, then dump folder of run_dustysettle_coala.py
-RUN = f"lz{LZ}_nd{NDUST}"
-DUMP_FOLDER = f"runs_settle/{RUN}/_to_trash/dusty_settle_{LZ}_coala_True/dump/"
-OUT_FOLDER = f"_to_trash/local_box_{RUN}/"
-# cache of the z slice averages of each snapshot, see load_slice_averages
-CACHE_FOLDER = os.path.join(OUT_FOLDER, "binned_mean_grain_size")
+
+def run_name(lz, ndust):
+    return f"lz{lz}_nd{ndust}"
+
+
+def run_dump_folder(lz, ndust):
+    """Run folder of gen_settle_oar_jobs.py, then dump folder of run_dustysettle_coala.py"""
+    return f"runs_settle/{run_name(lz, ndust)}/_to_trash/dusty_settle_{lz}_coala_True/dump/"
+
+
+def run_out_folder(lz, ndust):
+    return f"_to_trash/local_box_{run_name(lz, ndust)}/"
+
+
+def run_cache_folder(lz, ndust):
+    """Cache of the z slice averages of each snapshot, see load_slice_averages"""
+    return os.path.join(run_out_folder(lz, ndust), "binned_mean_grain_size")
+
+
 CACHE_VERSION = 1  # increase it when slice_averages changes, to redo the cached files
+
+# run of the single run figures, same environment variables as run_dustysettle_coala.py
+LZ = int(os.environ.get("LZ", "128"))
+NDUST = int(os.environ.get("NDUST", "50"))
+RUN = run_name(LZ, NDUST)
+DUMP_FOLDER = run_dump_folder(LZ, NDUST)
+OUT_FOLDER = run_out_folder(LZ, NDUST)
+
+# runs of the figures comparing them. Colour: N_dust, linestyle: L_z
+LZ_LIST = [64, 128]
+NDUST_LIST = [10, 20, 30, 40, 50]
+OUT_FOLDER_ALL_RUNS = "_to_trash/local_box_all_runs/"
+TMAX_ORB = 1000  # end of the time axis, (t - t_inj) / T_orb
+LZ_LINESTYLES = {32: ":", 64: "-", 128: "--"}
+# plasma truncated so that the last N_dust is orange, not pale yellow
+NDUST_CMAP = mcolors.ListedColormap(plt.colormaps["plasma"](np.linspace(0, 0.92, 256)))
+NDUST_COLORS = dict(zip(NDUST_LIST, NDUST_CMAP(np.linspace(0, 1, len(NDUST_LIST)))))
 
 # times of the columns, (t - t_inj) / T_orb; snapshot j is at t = j DT_ANALYSIS_ORB T_orb
 TIMES_ORB = [0, 50, 150, 300, 1000]
@@ -136,22 +166,52 @@ def load_analysis_dic(filename):
         return {k: (f[k].item() if f[k].ndim == 0 else f[k]) for k in f.files}
 
 
+def snapshot_filename(dump_folder, t_orb):
+    """Snapshot at t - t_inj = t_orb T_orb"""
+    j = round((TINJECT_ORB + t_orb) / DT_ANALYSIS_ORB)
+    return os.path.join(dump_folder, "analysis", f"analysis_{j:04d}.npz")
+
+
+def check_snapshot_time(dic, filename, t_orb):
+    """A wrong DT_ANALYSIS_ORB would silently pick snapshots at other times"""
+    tt = (dic["t"] - dic["tinject"]) * dic["omega_k"] / (2 * np.pi)
+    if abs(tt - t_orb) > 0.5 * DT_ANALYSIS_ORB:
+        sys.exit(f"{filename} is at t - t_inj = {tt:.1f} T_orb, not {t_orb}: check DT_ANALYSIS_ORB")
+
+
 def load_snapshots(load=load_analysis_dic):
     """Snapshot at each time of TIMES_ORB, read with ``load``: load_analysis_dic (particles) or
     load_slice_averages (cached z slice averages)"""
     dics = []
     for t_orb in TIMES_ORB:
-        j = round((TINJECT_ORB + t_orb) / DT_ANALYSIS_ORB)
-        fn = os.path.join(DUMP_FOLDER, "analysis", f"analysis_{j:04d}.npz")
+        fn = snapshot_filename(DUMP_FOLDER, t_orb)
         if not os.path.exists(fn):
             sys.exit(f"missing {fn} (run {RUN}, t - t_inj = {t_orb} T_orb), cwd = {os.getcwd()}")
         dic = load(fn)
-        # a wrong DT_ANALYSIS_ORB would silently pick snapshots at other times
-        tt = (dic["t"] - dic["tinject"]) * dic["omega_k"] / (2 * np.pi)
-        if abs(tt - t_orb) > 0.5 * DT_ANALYSIS_ORB:
-            sys.exit(f"{fn} is at t - t_inj = {tt:.1f} T_orb, not {t_orb}: check DT_ANALYSIS_ORB")
+        check_snapshot_time(dic, fn, t_orb)
         dics.append(dic)
     return dics
+
+
+def load_dust_mass(lz, ndust):
+    """Dust mass of each grain size bin vs time of a run, from the injection: (t - t_inj) / T_orb
+    (nt,) and M_j (nt, ndust). None (with a warning) if the run has no output with dust yet"""
+    fn = os.path.join(run_dump_folder(lz, ndust), "dust_mass.json")
+    try:
+        with open(fn) as f:
+            data = json.load(f)["dust_mass"]
+    except (FileNotFoundError, json.JSONDecodeError) as e:  # JSONDecodeError: being written
+        print(f"warning: {run_name(lz, ndust)} skipped, cannot read {fn} ({type(e).__name__})")
+        return None
+    t = np.array([d["t"] for d in data])
+    m = np.array([d["dust_mass"] for d in data], dtype=float).reshape(len(data), -1)
+    with_dust = np.flatnonzero(~np.isnan(m).any(axis=1))  # nan before the injection
+    if len(with_dust) == 0:
+        print(f"warning: {run_name(lz, ndust)} skipped, no output after the dust injection")
+        return None
+    t, m = t[with_dust[0] :], m[with_dust[0] :]
+    # the first output with dust is at t_inj
+    return (t - t[0]) / (t[0] / TINJECT_ORB), m
 
 
 def nearest_filled(count_z):
@@ -199,11 +259,12 @@ def slice_averages(dic):
     return avg
 
 
-def load_slice_averages(filename):
-    """slice_averages of a snapshot file, cached in CACHE_FOLDER (binned_mean_grain_size_XXXX.npz).
-    The cached file is redone if the snapshot or CACHE_VERSION changed"""
+def load_slice_averages(filename, lz=LZ, ndust=NDUST):
+    """slice_averages of a snapshot file of the run (lz, ndust), cached in run_cache_folder
+    (binned_mean_grain_size_XXXX.npz). The cached file is redone if the snapshot or CACHE_VERSION changed"""
     j = os.path.basename(filename).removeprefix("analysis_")
-    cached = os.path.join(CACHE_FOLDER, f"binned_mean_grain_size_{j}")
+    cache_folder = run_cache_folder(lz, ndust)
+    cached = os.path.join(cache_folder, f"binned_mean_grain_size_{j}")
     stat = os.stat(filename)
     key = dict(
         cache_version=CACHE_VERSION, source_size=stat.st_size, source_mtime_ns=stat.st_mtime_ns
@@ -214,7 +275,7 @@ def load_slice_averages(filename):
             return avg
 
     avg = slice_averages(load_analysis_dic(filename)) | key
-    os.makedirs(CACHE_FOLDER, exist_ok=True)
+    os.makedirs(cache_folder, exist_ok=True)
     # written then renamed, so that an interrupted script never leaves a truncated file
     tmp = f"{cached}.{os.getpid()}.tmp"
     with open(tmp, "wb") as f:
@@ -294,6 +355,30 @@ def eps_z_bins(avg):
             for k, msk in p["masks"].items():
                 mask_frac[k][b] = msk[sel].mean()
     return eps, a_crit, flag_frac, mask_frac
+
+
+def add_runs_legend(fig):
+    """N_dust colours and black L_z line style proxies, above the figure in 4 columns: N_dust
+    first, then L_z, row by row"""
+    handles = [
+        Line2D([0], [0], color=NDUST_COLORS[nd], label=rf"$N_{{\rm dust}} = {nd}$")
+        for nd in NDUST_LIST
+    ] + [
+        Line2D([0], [0], color="0.0", ls=LZ_LINESTYLES[lz], label=rf"$L_z = {lz}$")
+        for lz in LZ_LIST
+    ]
+    ncols = 4
+    handles += [Line2D([0], [0], lw=0, label=" ")] * (-len(handles) % ncols)
+    fig.legend(
+        # matplotlib fills the columns first
+        handles=[h for c in range(ncols) for h in handles[c::ncols]],
+        loc="outside upper center",
+        ncols=ncols,
+        handlelength=1.5,
+        handletextpad=0.4,
+        borderaxespad=0.2,
+        columnspacing=1.0,
+    )
 
 
 class HandlerHatch(HandlerBase):
