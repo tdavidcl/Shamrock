@@ -112,14 +112,18 @@ codeu = shamrock.UnitSystem(
 ucte = shamrock.Constants(codeu)
 
 # Disc / box
-rho_i_si = 4e-11  # Initial density [kg/m^3]
-rho_i = rho_i_si * codeu.get("kg") * codeu.get("m") ** -3
-rho_i *= 0.2  # the input density does not match exactly the stable one
+# Midplane density once settled [kg/m^3]: value of run_dustydisc.py (0.05 Msun, 1e7 particles) at
+# 20 au after 60 orbits, it starts from ~3e-10 and decreases with the accretion
+rho_midplane_si = 2.25e-10
 central_mass = 1  # Central mass
 R0 = 20  # Where are we in radius
 H_r_0 = 0.1  # Disc aspect ratio
 gamma = 1.4  # Adiabatic index
 box_H_count = 8  # box size in number of H
+# mean density of the box (height 2 * box_H_count * H) with the column density of the settled
+# Gaussian profile, Sigma = sqrt(2 pi) * H * rho_midplane
+rho_i = rho_midplane_si * codeu.get("kg") * codeu.get("m") ** -3
+rho_i *= np.sqrt(2 * np.pi) / (2 * box_H_count)
 random_vel_pert = True  # add a small vecolity pertubation to fasten the setup
 
 # Dust
@@ -148,7 +152,7 @@ cfl_density_threshold = 1e-22 * codeu.get("kg") * codeu.get("m") ** -3  # 1e-22 
 clamp_dust_frac = 0.95
 K0_multiplier = 1
 
-# Resolution (lattice size)
+# Resolution (lattice size), LZ=80 gives the particle mass of run_dustydisc.py with 1e7 particles
 lx = 12
 ly = 12
 lz = int(os.environ.get("LZ", "64"))
@@ -182,7 +186,7 @@ cfl_force_inject = 0.1
 max_v_inject_threshold = 3.0  # in units of cs
 
 # Paths
-sim_folder = f"_to_trash/dusty_settle_{lz}_coala_{use_coala}"
+sim_folder = f"_to_trash/dusty_settle_{lz}_coala_{use_coala}_ndust_{ndust}_rho_{rho_midplane_si:g}"
 if dlnP_dlnR != 0:
     sim_folder += f"_dlnP_dlnR_{dlnP_dlnR:g}"
 sim_folder += "/"
