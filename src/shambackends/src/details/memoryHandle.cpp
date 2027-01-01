@@ -22,7 +22,6 @@
 #include "shambackends/MemPerfInfos.hpp"
 #include "shambackends/USMPtrHolder.hpp"
 #include "shambackends/details/PoolRegistry.hpp"
-#include "shambackends/details/new_tracked_ptr.hpp"
 #include "shamcomm/worldInfo.hpp"
 #include <shambackends/details/memoryHandle.hpp>
 
@@ -43,13 +42,18 @@ namespace sham::details {
 
         __shamrock_stack_entry();
 
+        // the pools are never called with a null size
+        if (size == 0) {
+            return TrackedUSMPtr<target>(USMPtrHolder<target>::create_nullptr(dev_sched));
+        }
+
         // may come with the pending events of the previous owner of the memory
         if (auto ptr
             = get_pool_registry<target>().try_acquire(pool_id, size, dev_sched, alignment)) {
             return std::move(*ptr);
         }
 
-        return new_tracked_ptr<target>(size, dev_sched, alignment);
+        return TrackedUSMPtr<target>(USMPtrHolder<target>::create(size, dev_sched, alignment));
     }
 
     template<USMKindTarget target>
@@ -57,8 +61,10 @@ namespace sham::details {
 
         __shamrock_stack_entry();
 
+        // the pools are never called with a null size
         // tracked_ptr is moved from only if the pool takes it
-        if (get_pool_registry<target>().try_give_back(pool_id, tracked_ptr)) {
+        if (tracked_ptr.get_hold().get_bytesize() > 0
+            && get_pool_registry<target>().try_give_back(pool_id, tracked_ptr)) {
             return;
         }
 
