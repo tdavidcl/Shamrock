@@ -17,6 +17,7 @@
 
 #include "shambase/aliases_int.hpp"
 #include "shambase/exception.hpp"
+#include "shambase/logs.hpp"
 #include "sham/format/format.hpp"
 #include "shambackends/USMPtrHolder.hpp"
 #include "shambackends/details/IUSMPool.hpp"
@@ -88,14 +89,74 @@ namespace sham::details {
             std::optional<size_t> alignment) {
             auto *pool = find(id);
             if (!pool) {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "acquire size :",
+                    size,
+                    "| pool id =",
+                    id,
+                    "| no pool (disabled or no_pool), direct allocation");
                 return std::nullopt;
             }
-            return pool->try_acquire(size, dev_sched, alignment);
+            auto ret = pool->try_acquire(size, dev_sched, alignment);
+            if (ret) {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "acquire size :",
+                    size,
+                    "| ptr =",
+                    ret->get_hold().get_raw_ptr(),
+                    "| served by pool",
+                    pool->name);
+            } else {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "acquire size :",
+                    size,
+                    "| pool",
+                    pool->name,
+                    "declined, direct allocation");
+            }
+            return ret;
         }
 
         bool try_give_back(u32 id, TrackedUSMPtr<target> &ptr) {
             auto *pool = find(id);
-            return pool && pool->try_give_back(ptr);
+            if (!pool) {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "release size :",
+                    ptr.get_hold().get_bytesize(),
+                    "| pool id =",
+                    id,
+                    "| no pool (disabled or no_pool), direct free");
+                return false;
+            }
+            // read before try_give_back, which may move from ptr
+            size_t size   = ptr.get_hold().get_bytesize();
+            void *raw_ptr = ptr.get_hold().get_raw_ptr();
+            bool taken    = pool->try_give_back(ptr);
+            if (taken) {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "release size :",
+                    size,
+                    "| ptr =",
+                    raw_ptr,
+                    "| taken back by pool",
+                    pool->name);
+            } else {
+                shamlog_debug_alloc_ln(
+                    "memoryHandle",
+                    "release size :",
+                    size,
+                    "| ptr =",
+                    raw_ptr,
+                    "| pool",
+                    pool->name,
+                    "declined, direct free");
+            }
+            return taken;
         }
 
         void free_idle(u32 id) {
