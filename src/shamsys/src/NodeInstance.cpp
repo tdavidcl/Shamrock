@@ -25,6 +25,7 @@
 #include "shambackends/DeviceScheduler.hpp"
 #include "shambackends/SyclMpiTypes.hpp"
 #include "shambackends/comm/CommunicationBuffer.hpp"
+#include "shambackends/details/PoolRegistry.hpp"
 #include "shambackends/math.hpp"
 #include "shambackends/sycl_utils.hpp"
 #include "shambackends/typeAliasVec.hpp"
@@ -301,6 +302,7 @@ namespace shamsys::instance {
         struct InstanceCloser {
             ~InstanceCloser() {
                 if (syclinit::initialized) {
+                    sham::details::close_pool_registries();
                     syclinit::finalize();
                 }
             }
@@ -357,6 +359,9 @@ namespace shamsys::instance {
     }
 
     void close_mpi() {
+        // free the idle USM memory while both MPI (which may have registered it) and SYCL are alive
+        sham::details::close_pool_registries();
+
         mpidtypehandler::free_mpidtype();
 
         free_sycl_mpi_types();
