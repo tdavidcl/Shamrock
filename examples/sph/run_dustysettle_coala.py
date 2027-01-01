@@ -137,6 +137,12 @@ Q = 5  # number of points for the Gauss-Legendre quadrature
 rhodust_eps_si = 1e-23  # dust density floor [kg/m^3], same as run_dustydisc.py
 rhodust_eps = rhodust_eps_si * codeu.get("kg") * codeu.get("m") ** -3
 
+# Artificial radial drift: the only source of relative motion in the box is the settling. If
+# dlnP_dlnR (gas pressure gradient of the disc at R0, e.g. -2.3) is not zero, COALA also sees the
+# radial drift velocities t_j * (cs^2 / R0) * dlnP_dlnR along x. This only changes the collision
+# velocities, the dust does not drift in the box.
+dlnP_dlnR = float(os.environ.get("DLNP_DLNR", "0"))
+
 # Dust (monofluid TVA), same as run_dustydisc.py
 cfl_density_threshold = 1e-22 * codeu.get("kg") * codeu.get("m") ** -3  # 1e-22 kg/m^3
 clamp_dust_frac = 0.95
@@ -176,7 +182,10 @@ cfl_force_inject = 0.1
 max_v_inject_threshold = 3.0  # in units of cs
 
 # Paths
-sim_folder = f"_to_trash/dusty_settle_{lz}_coala_{use_coala}/"
+sim_folder = f"_to_trash/dusty_settle_{lz}_coala_{use_coala}"
+if dlnP_dlnR != 0:
+    sim_folder += f"_dlnP_dlnR_{dlnP_dlnR:g}"
+sim_folder += "/"
 dump_folder = sim_folder + "dump/"
 
 # Plotting
@@ -228,6 +237,7 @@ def omega_k(r):
 H = H_r_0 * R0
 cs = H * omega_k(R0)
 box = box_H_count * H
+artificial_drift_acceleration = (cs**2 / R0 * dlnP_dlnR, 0.0, 0.0)
 
 print(f"cs = {cs}")
 print(f"H = {H}")
@@ -375,6 +385,24 @@ def get_max_v():
 # ------------------------------------------
 
 
+def add_artificial_drift(delta_v, rho, soundspeed):
+    """Relative velocities seen by COALA: delta_v_j + t_j * artificial_drift_acceleration
+
+    The ``delta_v`` field of the simulation does not contain the artificial drift.
+    """
+    # t_j * rho * cs of each bin, rho is the total density as in the solver
+    t_j_rho_cs = np.array(
+        [
+            shamrock.phys.epstein_stopping_time(
+                rho_grain=rho_grain, s_grain=s_grain, rho=1.0, cs=1.0, gamma=gamma
+            )
+            for rho_grain, s_grain in zip(mrn_distribution.rho_grains, mrn_distribution.grain_size)
+        ]
+    )
+    t_j = t_j_rho_cs / (rho * soundspeed)[:, None]
+    return delta_v + t_j[:, :, None] * np.array(artificial_drift_acceleration)
+
+
 def analyse_sim(j):
     """Collect everything needed by ``analyse_and_plot`` in a dict of numpy arrays and scalars
 
@@ -389,6 +417,11 @@ def analyse_sim(j):
         dust_mass = [np.nan for _ in range(ndust)]
     save_analysis_data("dust_mass.json", "dust_mass", dust_mass, j)
 
+    hpart = np.array(data["hpart"])
+    soundspeed = np.array(data["soundspeed"])
+    rho = model.get_particle_mass() * (model.get_hfact() / hpart) ** 3
+    delta_v = np.array(data["delta_v"]).reshape(-1, ndust, 3)
+
     return {
         # snapshot
         "j": j,
@@ -399,17 +432,19 @@ def analyse_sim(j):
         "pmass": model.get_particle_mass(),
         "hfact": model.get_hfact(),
         "z": np.array(data["xyz"])[:, 2],  # x and y are not used by the plots
-        "hpart": np.array(data["hpart"]),
-        "soundspeed": np.array(data["soundspeed"]),
+        "hpart": hpart,
+        "soundspeed": soundspeed,
         "s_j": np.array(data["s_j"]).reshape(-1, ndust),
         "ds_j_dt": np.array(data["ds_j_dt"]).reshape(-1, ndust),
-        "delta_v": np.array(data["delta_v"]).reshape(-1, ndust, 3),
+        # with the artificial drift, such that delta_v_eff and the 1 m/s mask include it
+        "delta_v": add_artificial_drift(delta_v, rho, soundspeed),
         # setup
         "H": H,
         "lz": lz,
         "gamma": gamma,
         "omega_k": omega_k(R0),
         "rhodust_eps": rhodust_eps,
+        "artificial_drift_acceleration": np.array(artificial_drift_acceleration),
         "grain_size_si_edges": grain_size_si_edges,
         "grain_size_si": mrn_distribution.grain_size_si,
         "grain_size": mrn_distribution.grain_size,
@@ -981,7 +1016,13 @@ def setup_model():
     )
     cfg.set_dust_drag_epstein(gamma, mrn_distribution.grain_size, mrn_distribution.rho_grains)
     if use_coala:
-        cfg.set_dust_evol_coala_coag(rhodust_eps, dv_max, massgrid_edges, tabflux_coag)
+        cfg.set_dust_evol_coala_coag(
+            rhodust_eps,
+            dv_max,
+            massgrid_edges,
+            tabflux_coag,
+            artificial_drift_acceleration=artificial_drift_acceleration,
+        )
     cfg.add_ext_force_vertical_disc_potential(central_mass=central_mass, R0=R0)
     cfg.add_ext_force_velocity_dissipation(eta=vel_dissipation_eta)
     cfg.set_neigh_cache_strategy(NeighCacheStrategy.SingleStage)

@@ -45,6 +45,7 @@
 #include "shamtree/CompressedLeafBVH.hpp"
 #include <shamunits/UnitSystem.hpp>
 #include <shamunits/constant_table.hpp>
+#include <cmath>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -121,6 +122,17 @@ namespace shammodels::sph {
         Tscal vfrag_threshold;
         std::vector<Tscal> massgrid;
         std::vector<Tscal> tabflux_coag;
+
+        /// Artificial (non-physical) term, null to disable it: COALA sees
+        /// delta_v_j + t_j * artificial_drift_acceleration instead of delta_v_j, e.g. to mimic the
+        /// relative velocities due to radial drift in a local box. It only enters the collision
+        /// velocities, the gas, the dust transport and the CFL do not see it.
+        sycl::vec<Tscal, 3> artificial_drift_acceleration = {0, 0, 0};
+
+        inline bool has_artificial_drift() const {
+            return artificial_drift_acceleration[0] != 0 || artificial_drift_acceleration[1] != 0
+                   || artificial_drift_acceleration[2] != 0;
+        }
     };
 
     template<class Tscal>
@@ -400,12 +412,13 @@ namespace shammodels::sph {
                         j = {{"type", "none"}};
                     },
                     [&](const DustEvolCoalaCoag<Tscal> &cfg) {
-                        j
-                            = {{"type", "coala_coag"},
-                               {"rhodust_eps", cfg.rhodust_eps},
-                               {"vfrag_threshold", cfg.vfrag_threshold},
-                               {"massgrid", cfg.massgrid},
-                               {"tabflux_coag", cfg.tabflux_coag}};
+                        j = {
+                            {"type", "coala_coag"},
+                            {"rhodust_eps", cfg.rhodust_eps},
+                            {"vfrag_threshold", cfg.vfrag_threshold},
+                            {"massgrid", cfg.massgrid},
+                            {"tabflux_coag", cfg.tabflux_coag},
+                            {"artificial_drift_acceleration", cfg.artificial_drift_acceleration}};
                     },
                 },
                 dust_evol_config);
@@ -420,7 +433,10 @@ namespace shammodels::sph {
                     .rhodust_eps     = j.at("rhodust_eps").get<Tscal>(),
                     .vfrag_threshold = j.at("vfrag_threshold").get<Tscal>(),
                     .massgrid        = j.at("massgrid").get<std::vector<Tscal>>(),
-                    .tabflux_coag    = j.at("tabflux_coag").get<std::vector<Tscal>>()};
+                    .tabflux_coag    = j.at("tabflux_coag").get<std::vector<Tscal>>(),
+                    // not in older dumps
+                    .artificial_drift_acceleration
+                    = j.value("artificial_drift_acceleration", sycl::vec<Tscal, 3>{0, 0, 0})};
             } else {
                 shambase::throw_unimplemented();
             }
@@ -497,6 +513,13 @@ namespace shammodels::sph {
                         throw shambase::make_except_with_loc<std::invalid_argument>(
                             "vfrag_threshold must be positive, got "
                             + std::to_string(cfg->vfrag_threshold));
+                    }
+
+                    for (int i = 0; i < 3; i++) {
+                        if (!std::isfinite(cfg->artificial_drift_acceleration[i])) {
+                            throw shambase::make_except_with_loc<std::invalid_argument>(
+                                "artificial_drift_acceleration must be finite");
+                        }
                     }
 
                     // the coagulation source term is converted to a rate of s_j assuming s_j >= 0

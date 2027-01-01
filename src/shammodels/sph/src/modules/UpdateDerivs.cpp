@@ -28,6 +28,7 @@
 #include "shammodels/sph/math/mhd.hpp"
 #include "shammodels/sph/math/q_ab.hpp"
 #include "shammodels/sph/modules/ComputeDustTtilde.hpp"
+#include "shammodels/sph/modules/NodeAddArtificialDustDrift.hpp"
 #include "shammodels/sph/modules/NodeEvolveDustCOALASourceTerm.hpp"
 #include "shammodels/sph/modules/NodeMonofluidTVAAddSourceTerm.hpp"
 #include "shammodels/sph/modules/NodeMonofluidTVASmoothSPositivityLimiter.hpp"
@@ -1196,6 +1197,24 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_dust
         std::shared_ptr<shamrock::solvergraph::Field<Tscal>> S_coag
             = std::make_shared<shamrock::solvergraph::Field<Tscal>>(ndust, "S_coag", "S_coag");
 
+        // delta_v as seen by COALA, the delta_v field itself must not be modified (CFL, dumps)
+        std::shared_ptr<shamrock::solvergraph::IFieldSpan<Tvec>> delta_v_coala = delta_v_refs;
+
+        if (cfg_evol->has_artificial_drift()) {
+            auto drift_acc  = shamrock::solvergraph::IDataEdge<Tvec>::make_shared("", "");
+            drift_acc->data = cfg_evol->artificial_drift_acceleration;
+
+            auto delta_v_with_drift = std::make_shared<shamrock::solvergraph::Field<Tvec>>(
+                ndust, "delta_v_with_drift", "\\Delta v^{\\rm art}");
+
+            NodeAddArtificialDustDrift<Tvec> node_drift(ndust);
+            node_drift.set_edges(
+                part_counts, drift_acc, t_j_field, delta_v_refs, delta_v_with_drift);
+            node_drift.evaluate();
+
+            delta_v_coala = delta_v_with_drift;
+        }
+
         auto node                 = std::make_shared<NodeEvolveDustCOALASourceTerm<Tvec>>(ndust);
         auto node_add_source_term = std::make_shared<NodeMonofluidTVAAddSourceTerm<Tvec>>(ndust);
 
@@ -1206,7 +1225,7 @@ void shammodels::sph::modules::UpdateDerivs<Tvec, SPHKernel>::update_derivs_dust
             tabflux_coag,
             part_counts,
             s_j_refs,
-            delta_v_refs,
+            delta_v_coala,
             S_coag);
 
         node_add_source_term->set_edges(

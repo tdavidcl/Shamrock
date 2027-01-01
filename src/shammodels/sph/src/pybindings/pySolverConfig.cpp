@@ -424,7 +424,8 @@ receiver radius only (default: False).
                Tscal rhodust_eps,
                Tscal vfrag_threshold,
                std::vector<Tscal> massgrid,
-               py::array_t<Tscal> tabflux_coag) {
+               py::array_t<Tscal> tabflux_coag,
+               Tvec artificial_drift_acceleration) {
                 if (massgrid.size() == 0) {
                     throw shambase::make_except_with_loc<std::invalid_argument>(
                         "massgrid must not be empty");
@@ -467,15 +468,17 @@ receiver radius only (default: False).
                 }
 
                 self.dust_config.set_dust_evol_coala(
-                    {.rhodust_eps     = rhodust_eps,
-                     .vfrag_threshold = vfrag_threshold,
-                     .massgrid        = massgrid,
-                     .tabflux_coag    = tabflux_coag_vec});
+                    {.rhodust_eps                   = rhodust_eps,
+                     .vfrag_threshold               = vfrag_threshold,
+                     .massgrid                      = massgrid,
+                     .tabflux_coag                  = tabflux_coag_vec,
+                     .artificial_drift_acceleration = artificial_drift_acceleration});
             },
             py::arg("rhodust_eps"),
             py::arg("vfrag_threshold"),
             py::arg("massgrid"),
             py::arg("tabflux_coag"),
+            py::arg("artificial_drift_acceleration") = Tvec{0, 0, 0},
             R"pbdoc(
         Enable the COALA dust coagulation source term.
 
@@ -499,6 +502,15 @@ receiver radius only (default: False).
             massgrid: Dust mass grid bin edges, of size ``nbins + 1``.
             tabflux_coag: Tabulated coagulation flux, of shape
                 ``(nbins, nbins, nbins)``.
+            artificial_drift_acceleration: Artificial (non-physical) term,
+                ``(0, 0, 0)`` (default) to disable it. It is an acceleration in
+                code units: the coagulation uses the velocities
+                ``delta_v_j + t_j * artificial_drift_acceleration``, with ``t_j``
+                the stopping time of bin ``j``. It only changes the collision
+                velocities: it does not move the gas nor the dust, and is neither
+                in the CFL nor in the ``delta_v`` field. For example
+                ``cs**2 / R0 * dlnP_dlnR`` along x mimics the relative velocities
+                due to radial drift in a local box at ``R0``.
         )pbdoc");
         config_cls.def(
             "set_dust_ballabio_ts_limiter",
