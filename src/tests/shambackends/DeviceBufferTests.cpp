@@ -14,6 +14,8 @@
 #include "shamsys/NodeInstance.hpp"
 #include "shamtest/shamtest.hpp"
 #include <type_traits>
+#include <algorithm>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -517,4 +519,228 @@ NEW_TEST(Unittest, "shambackends/details/memoryHandle:TrackedUSMPtr", 1) {
     auto empty = details::acquire_usm_ptr<device>(0, dev_sched);
     REQUIRE(empty.is_valid());
     REQUIRE(empty.get_hold().get_raw_ptr() == nullptr);
+}
+
+namespace {
+
+    /// Submit a slow kernel writing base + i, and return its event without waiting.
+    /// Checking that this event is complete tells if the kernel was waited for.
+    sycl::event submit_slow_fill(
+        sham::DeviceQueue &q, sham::EventList &depends_list, int *ptr, size_t size, int base) {
+        return q.submit(depends_list, [&](sycl::handler &cgh) {
+            cgh.parallel_for(sycl::range<1>(size), [=](sycl::item<1> item) {
+                int i = static_cast<int>(item.get_linear_id());
+
+                // xorshift, never 0 but the compiler does not know it
+                u32 x = static_cast<u32>(i) + 1;
+                for (u32 k = 0; k < 50000; k++) {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                }
+
+                ptr[i] = (x == 0) ? -1 : base + i;
+            });
+        });
+    }
+
+    /// Call submit_slow_fill on a whole buffer
+    template<sham::USMKindTarget target>
+    sycl::event slow_fill(sham::DeviceBuffer<int, target> &buf, int base) {
+        sham::EventList depends_list;
+        int *ptr      = buf.get_write_access(depends_list);
+        sycl::event e = submit_slow_fill(buf.get_queue(), depends_list, ptr, buf.get_size(), base);
+        buf.complete_event_state(e);
+        return e;
+    }
+
+    /// Call submit_slow_fill on a tracked pointer
+    template<sham::USMKindTarget target>
+    sycl::event slow_fill(
+        sham::details::TrackedUSMPtr<target> &tracked_ptr, size_t size, int base) {
+        sham::EventList depends_list;
+        tracked_ptr.get_events().write_access(depends_list);
+        int *ptr      = tracked_ptr.get_hold().template ptr_cast<int>();
+        sycl::event e = submit_slow_fill(
+            tracked_ptr.get_hold().get_dev_scheduler().get_queue(), depends_list, ptr, size, base);
+        tracked_ptr.get_events().complete_state(e);
+        return e;
+    }
+
+    /// Data written by slow_fill
+    std::vector<int> slow_fill_result(size_t size, int base) {
+        std::vector<int> ret(size);
+        std::iota(ret.begin(), ret.end(), base);
+        return ret;
+    }
+
+    bool is_complete(const sycl::event &e) {
+        return e.get_info<sycl::info::event::command_execution_status>()
+               == sycl::info::event_command_status::complete;
+    }
+
+    /// Bytes currently allocated for a given target
+    template<sham::USMKindTarget target>
+    size_t get_allocated_bytes() {
+        sham::MemPerfInfos infos = sham::details::get_mem_perf_info();
+        if constexpr (target == sham::device) {
+            return infos.allocated_byte_device;
+        } else if constexpr (target == sham::shared) {
+            return infos.allocated_byte_shared;
+        } else {
+            return infos.allocated_byte_host;
+        }
+    }
+
+    /// Run a test on every USM target supported by the device, and check that it does not leak
+    template<class Func>
+    void for_each_usm_target(Func &&func) {
+        auto dev_sched = shamsys::instance::get_compute_scheduler_ptr();
+
+        auto run = [&]<sham::USMKindTarget target>() {
+            size_t allocated_before = get_allocated_bytes<target>();
+            func.template operator()<target>(dev_sched);
+            REQUIRE_EQUAL(get_allocated_bytes<target>(), allocated_before);
+        };
+
+        run.template operator()<sham::device>();
+        run.template operator()<sham::host>();
+        if (dev_sched->get_queue().q.get_device().has(sycl::aspect::usm_shared_allocations)) {
+            run.template operator()<sham::shared>();
+        }
+    }
+
+} // namespace
+
+NEW_TEST(Unittest, "shambackends/DeviceBuffer:destructor(pending work)", 1) {
+    for_each_usm_target([]<sham::USMKindTarget target>(const sham::DeviceScheduler_ptr &sched) {
+        sycl::event e;
+        {
+            sham::DeviceBuffer<int, target> buf(1000, sched);
+            e = slow_fill(buf, 10);
+        }
+        REQUIRE(is_complete(e));
+    });
+}
+
+NEW_TEST(Unittest, "shambackends/DeviceBuffer:resize(pending work)", 1) {
+    for_each_usm_target([]<sham::USMKindTarget target>(const sham::DeviceScheduler_ptr &sched) {
+        // all of those sizes trigger a reallocation, so the old memory is freed
+        for (size_t new_size : {3000, 100, 0}) {
+            for (bool keep_data : {true, false}) {
+                sham::DeviceBuffer<int, target> buf(1000, sched);
+                sycl::event e = slow_fill(buf, 10);
+
+                buf.resize(new_size, keep_data);
+
+                REQUIRE(is_complete(e));
+                REQUIRE_EQUAL(buf.get_size(), new_size);
+                REQUIRE(buf.get_mem_usage() >= new_size * sizeof(int));
+
+                if (keep_data) {
+                    size_t kept              = std::min<size_t>(new_size, 1000);
+                    std::vector<int> content = buf.copy_to_stdvec();
+                    content.resize(kept);
+                    REQUIRE_EQUAL(content, slow_fill_result(kept, 10));
+                }
+            }
+        }
+    });
+}
+
+NEW_TEST(Unittest, "shambackends/DeviceBuffer:move(pending work)", 1) {
+    for_each_usm_target([]<sham::USMKindTarget target>(const sham::DeviceScheduler_ptr &sched) {
+        sham::DeviceBuffer<int, target> a(1000, sched);
+        size_t mem_a  = a.get_mem_usage();
+        sycl::event e = slow_fill(a, 10);
+
+        {
+            sham::DeviceBuffer<int, target> b(300, sched);
+            size_t mem_b = b.get_mem_usage();
+            slow_fill(b, 20);
+            REQUIRE(mem_a != mem_b);
+
+            // the size of the allocation must follow the memory
+            std::swap(a, b);
+            REQUIRE_EQUAL(a.get_mem_usage(), mem_b);
+            REQUIRE_EQUAL(b.get_mem_usage(), mem_a);
+
+            std::swap(a, b);
+            REQUIRE_EQUAL(a.get_mem_usage(), mem_a);
+            REQUIRE_EQUAL(b.get_mem_usage(), mem_b);
+
+            // b now owns the memory of a, and the work pending on it
+            a = std::move(b);
+            REQUIRE_EQUAL(a.get_size(), 300);
+            REQUIRE_EQUAL(a.get_mem_usage(), mem_b);
+            REQUIRE_EQUAL(b.get_size(), 1000);
+            REQUIRE_EQUAL(b.get_mem_usage(), mem_a);
+        }
+
+        REQUIRE(is_complete(e));
+        REQUIRE_EQUAL(a.copy_to_stdvec(), slow_fill_result(300, 20));
+    });
+}
+
+NEW_TEST(Unittest, "shambackends/DeviceBuffer:use after move", 1) {
+    for_each_usm_target([]<sham::USMKindTarget target>(const sham::DeviceScheduler_ptr &sched) {
+        sham::DeviceBuffer<int, target> buf(10, sched);
+        sham::DeviceBuffer<int, target> moved(std::move(buf));
+
+        sham::EventList depends_list;
+        REQUIRE_EXCEPTION_THROW((void) buf.get_read_access(depends_list), std::runtime_error);
+        REQUIRE_EXCEPTION_THROW((void) buf.get_write_access(depends_list), std::runtime_error);
+        REQUIRE_EXCEPTION_THROW(buf.synchronize(), std::runtime_error);
+
+        // it can still be assigned
+        slow_fill(moved, 10);
+        buf = std::move(moved);
+        REQUIRE_EQUAL(buf.copy_to_stdvec(), slow_fill_result(10, 10));
+    });
+}
+
+NEW_TEST(Unittest, "shambackends/details/memoryHandle:TrackedUSMPtr(pending work)", 1) {
+    for_each_usm_target([]<sham::USMKindTarget target>(const sham::DeviceScheduler_ptr &sched) {
+        constexpr size_t size  = 1000;
+        constexpr size_t bytes = size * sizeof(int);
+
+        // destructor
+        sycl::event e;
+        {
+            auto tracked_ptr = sham::details::acquire_usm_ptr<target>(bytes, sched);
+            e                = slow_fill(tracked_ptr, size, 10);
+        }
+        REQUIRE(is_complete(e));
+
+        // release
+        auto released = sham::details::acquire_usm_ptr<target>(bytes, sched);
+        e             = slow_fill(released, size, 10);
+        sham::details::release_usm_ptr(std::move(released));
+        REQUIRE(is_complete(e));
+        REQUIRE(!released.is_valid());
+
+        // move assignment, the size of the allocation must follow the memory
+        auto a    = sham::details::acquire_usm_ptr<target>(bytes, sched);
+        void *ptr = a.get_hold().get_raw_ptr();
+        e         = slow_fill(a, size, 10);
+        {
+            auto b = sham::details::acquire_usm_ptr<target>(2 * bytes, sched);
+            a      = std::move(b);
+            REQUIRE(b.get_hold().get_raw_ptr() == ptr);
+            REQUIRE_EQUAL(a.get_hold().get_bytesize(), 2 * bytes);
+            REQUIRE_EQUAL(b.get_hold().get_bytesize(), bytes);
+        }
+        REQUIRE(is_complete(e));
+
+        // extract_holder
+        e                                 = slow_fill(a, size, 10);
+        sham::USMPtrHolder<target> holder = a.extract_holder();
+        REQUIRE(is_complete(e));
+        REQUIRE_EQUAL(holder.get_bytesize(), 2 * bytes);
+
+        // use after move
+        REQUIRE(!a.is_valid());
+        REQUIRE_EXCEPTION_THROW((void) a.get_events(), std::runtime_error);
+        REQUIRE_EXCEPTION_THROW((void) a.extract_holder(), std::runtime_error);
+    });
 }
