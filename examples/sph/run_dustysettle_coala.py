@@ -836,12 +836,11 @@ def analyse_and_plot(dic, plot_folder):
 
     for i in range(ndust):
         c = dust_colors[i]
-        # only where the bin is above the dust density floor
+        # null where the bin is below the dust density floor
         resolved = rho_d_j[:, i] > dic["rhodust_eps"]
-        # norm, to include the artificial drift (along x) and not only the settling (along z)
         ax_dv.scatter(
-            z[resolved],
-            np.linalg.norm(delta_v[resolved, i, :], axis=-1) * to_speed,
+            z,
+            delta_v[:, i, 2] * resolved * to_speed,
             s=sz,
             color=c,
             edgecolors="none",
@@ -849,6 +848,21 @@ def analyse_and_plot(dic, plot_folder):
         )
 
     isort = np.argsort(z)
+
+    # x component, only the artificial radial drift moves the dust along x
+    if np.any(dic.get("artificial_drift_acceleration", 0) != 0):
+        for i in range(ndust):
+            resolved = rho_d_j[:, i] > dic["rhodust_eps"]
+            ax_dv.plot(
+                z[isort],
+                np.where(resolved, delta_v[:, i, 0], np.nan)[isort] * to_speed,
+                color=dust_colors[i],
+                linestyle="--",
+                linewidth=0.8,
+            )
+        ax_dv.plot([], [], color="0.5", linestyle="none", marker="o", label=r"$\Delta v_{z,j}$")
+        ax_dv.plot([], [], color="0.5", linestyle="--", label=r"$\Delta v_{x,j}$ (drift)")
+
     ax_dv.plot(
         z[isort],
         delta_v_eff[isort] * to_speed,
@@ -861,9 +875,9 @@ def analyse_and_plot(dic, plot_folder):
     )
     ax_dv.legend(loc="upper right")
 
-    ax_dv.set_ylabel(r"$|\Delta v_j|$ [m/s]")
-    ax_dv.set_yscale("symlog", linthresh=1e-4)
-    ax_dv.set_ylim(0, 1e2)
+    ax_dv.set_ylabel(r"$\Delta v_j \, \mathbb{1}_{\rho_{{\rm d},j} > \rho_\epsilon}$ [m/s]")
+    ax_dv.set_yscale("symlog", linthresh=1e-1)
+    ax_dv.set_ylim(-1e2, 1e2)
 
     cbar = fig.colorbar(dust_sm, ax=ax_dv)
     cbar.set_label(r"grain size $s$ [m]")
