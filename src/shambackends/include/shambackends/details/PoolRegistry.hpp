@@ -178,8 +178,8 @@ namespace sham::details {
         }
     };
 
-    /// Registry of the pools of this USM target. It is never destroyed, such that no USM memory is
-    /// freed by the static destructors, which run after the end of the SYCL runtime.
+    /// Registry of the pools of this USM target. It must be closed before the end of the SYCL
+    /// runtime, such that no USM memory is left to free for its static destructor.
     template<USMKindTarget target>
     PoolRegistry<target> &get_pool_registry();
 

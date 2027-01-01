@@ -29,8 +29,8 @@ namespace sham::details {
 
     template<USMKindTarget target>
     PoolRegistry<target> &get_pool_registry() {
-        static auto *registry = new PoolRegistry<target>(); // never destroyed on purpose
-        return *registry;
+        static PoolRegistry<target> registry;
+        return registry;
     }
 
     void close_pool_registries() {

@@ -300,6 +300,13 @@ namespace shamsys::instance {
     namespace {
         /// Closes the instance on destruction if nothing closed it before
         struct InstanceCloser {
+            /// Create the registries first, such that they are destroyed after this object
+            InstanceCloser() {
+                sham::details::get_pool_registry<sham::device>();
+                sham::details::get_pool_registry<sham::shared>();
+                sham::details::get_pool_registry<sham::host>();
+            }
+
             ~InstanceCloser() {
                 if (syclinit::initialized) {
                     sham::details::close_pool_registries();
