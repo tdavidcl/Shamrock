@@ -18,6 +18,20 @@
 #include <utility>
 #include <vector>
 
+namespace {
+
+    /// Accessor that always adds an event to the dependencies
+    struct AccessorWithDependency {
+        int get_read_access(sham::EventList &depends_list) {
+            depends_list.add_event(sycl::event{});
+            return 42;
+        }
+
+        void complete_event_state(sycl::event) {}
+    };
+
+} // namespace
+
 NEW_TEST(Unittest, "shambackends/kernel_call", 1) {
 
     using T = f64;
@@ -241,4 +255,32 @@ NEW_TEST(Unittest, "shambackends/kernel_call_hndl", 1) {
         });
     REQUIRE_EQUAL(P_field.copy_to_stdvec(), P_ref);
     REQUIRE_EQUAL(cs_field.copy_to_stdvec(), cs_ref);
+}
+
+NEW_TEST(Unittest, "shambackends/kernel_call:access_error", 1) {
+
+    using T = f64;
+
+    auto dev_sched = shamsys::instance::get_compute_scheduler_ptr();
+
+    AccessorWithDependency dep{};
+    sham::DeviceBuffer<T> buf{4, dev_sched};
+    buf.fill(0);
+
+    // the same buffer can not be both an input and an output : the error must be forwarded, even
+    // though the dependencies already gathered are not consumed
+    auto same_in_out = [&]() {
+        sham::kernel_call(
+            dev_sched->get_queue(),
+            sham::MultiRef{dep, buf},
+            sham::MultiRef{buf},
+            4,
+            [](u32 i, int, const T *in, T *out) {
+                out[i] = in[i] + 1;
+            });
+    };
+    REQUIRE_EXCEPTION_THROW(same_in_out(), std::runtime_error);
+
+    buf.complete_event_state(sycl::event{});
+    REQUIRE_EQUAL(buf.copy_to_stdvec(), (std::vector<T>{0, 0, 0, 0}));
 }
