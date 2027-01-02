@@ -847,20 +847,20 @@ def analyse_and_plot(dic, plot_folder):
     ax_dv, ax_s_mean, ax_s_evol = fig.subplots(3, 1, sharex=True)
     fig.suptitle(f"t = {time:.2f} [yr]")
 
-    # settling velocity (along z), plus the artificial radial drift (along x) if there is some
-    dv_plot = delta_v[:, :, 2]
-    dv_label = r"\Delta v_{z,j}"
+    # norm of the relative velocity seen by COALA: delta_v is the settling velocity (along z),
+    # plus the artificial radial drift (along x) if there is some
+    dv_norm = np.linalg.norm(delta_v, axis=-1)
+    dv_label = r"|\Delta v_j|"
     if np.any(dic.get("artificial_drift_acceleration", 0) != 0):
-        dv_plot = dv_plot + delta_v[:, :, 0]
-        dv_label = r"(\Delta v_{z,j} + \Delta v_{x,j})"
+        dv_label = r"|\Delta v_j + v_{{\rm drift},j}|"
 
     for i in range(ndust):
         c = dust_colors[i]
-        # null where the bin is below the dust density floor
+        # only where the bin is above the dust density floor
         resolved = rho_d_j[:, i] > dic["rhodust_eps"]
         ax_dv.scatter(
-            z,
-            dv_plot[:, i] * resolved * to_speed,
+            z[resolved],
+            dv_norm[resolved, i] * to_speed,
             s=sz,
             color=c,
             edgecolors="none",
@@ -880,11 +880,9 @@ def analyse_and_plot(dic, plot_folder):
     )
     ax_dv.legend(loc="upper right")
 
-    ax_dv.set_ylabel(
-        rf"${dv_label} \, \mathbb{{1}}_{{\rho_{{{{\rm d}},j}} > \rho_\epsilon}}$ [m/s]"
-    )
-    ax_dv.set_yscale("symlog", linthresh=1e-1)
-    ax_dv.set_ylim(-1e2, 1e2)
+    ax_dv.set_ylabel(rf"${dv_label}$ [m/s]")
+    ax_dv.set_yscale("log")
+    ax_dv.set_ylim(1e-6, 1e2)
 
     cbar = fig.colorbar(dust_sm, ax=ax_dv)
     cbar.set_label(r"grain size $s$ [m]")
