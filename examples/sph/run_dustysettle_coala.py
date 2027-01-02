@@ -35,12 +35,10 @@ import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
 import numpy as np
 from matplotlib import cm
-from matplotlib.animation import PillowWriter
 from matplotlib.lines import Line2D
 from scipy.special import erfinv
 from shamrock.external import coala
 from shamrock.utils.DustMRNDistribution import DustMRNDistribution
-from shamrock.utils.plot import show_image_sequence
 
 import shamrock
 from shamrock import NeighCacheStrategy
@@ -1149,15 +1147,19 @@ Simulation(model).run()
 # Build animations from plot sequences
 # ------------------------------------------
 
-for plot_name in ["dens", "dv", "s"]:
-    glob_str = f"{dump_folder}/plots/vert_slice_{plot_name}_*.png"
-    ani = show_image_sequence(glob_str)
-
-    writer = PillowWriter(fps=15, metadata=dict(artist="Me"), bitrate=1800)
-    ani.save(f"_to_trash/dustysettle_vert_slice_{plot_name}_coala.gif", writer=writer)
-
-    if shamrock.sys.world_rank() == 0:
-        plt.show()
+# uncomment to make the .gif animations
+# from matplotlib.animation import PillowWriter
+# from shamrock.utils.plot import show_image_sequence
+#
+# for plot_name in ["dens", "dv", "s"]:
+#     glob_str = f"{dump_folder}/plots/vert_slice_{plot_name}_*.png"
+#     ani = show_image_sequence(glob_str)
+#
+#     writer = PillowWriter(fps=15, metadata=dict(artist="Me"), bitrate=1800)
+#     ani.save(f"_to_trash/dustysettle_vert_slice_{plot_name}_coala.gif", writer=writer)
+#
+#     if shamrock.sys.world_rank() == 0:
+#         plt.show()
 
 # %%
 # Plot dust mass conservation history
